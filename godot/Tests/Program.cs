@@ -207,7 +207,70 @@ try
     var petClaim = petFocus.Claim(petPending.Id);
     Check(petClaim.Profile.Pets.Single(x=>x.Id==hatched.Id).Experience==5 &&
         petClaim.Profile.Pets.Single(x=>x.Id==starter).Experience==0,"Focus reward XP goes only to selected pet");
-    Console.WriteLine($"Stage 3: {count} checks passed.");
+    // Stage 4: isolated shop save with two pets and stable request IDs.
+    var shopPath=Path.Combine(dir,"shop.json");
+    var shopStore=new ProfileStore(shopPath);
+    var shopProfile=shopStore.LoadOrCreate(now);
+    var first=shopProfile.SelectedPetId!.Value;
+    var secondPet=shopProfile.Pets[0] with {Id=Guid.NewGuid(),Name="Second"};
+    shopStore.Update(p=>p with {Pets=[..p.Pets,secondPet],Wallet=new Wallet(1000,200,0)});
+    var shop=new ShopService(shopStore,petClock);
+    Check(ShopCatalog.Products.Count==42&&ShopCatalog.Filter(ShopCategory.All).Count()==39,"Catalog has 39 visible and 3 hidden legacy products");
+    Check(ShopCatalog.Filter(ShopCategory.PetLooks).Count()==7&&ShopCatalog.Filter(ShopCategory.Expressions).Count()==8&&
+        ShopCatalog.Filter(ShopCategory.Accessories).Count()==10&&ShopCatalog.Filter(ShopCategory.Backgrounds).Count()==14,"Exact category item counts");
+    Check(ShopCatalog.Filter(ShopCategory.PetLooks).All(x=>x.Price==67)&&ShopCatalog.Filter(ShopCategory.All).Where(x=>x.Kind!=ProductKind.Look).All(x=>x.Price==50),"Exact original category prices");
+    Check(shop.Purchase("egg",1,"egg").Status==PurchaseStatus.InvalidProduct&&shop.Purchase("missing",1,"bad").Status==PurchaseStatus.InvalidProduct,"Eggs and unknown products not sold");
+    Check(shop.Purchase("look_mint_star",0,"x").Status==PurchaseStatus.InvalidRequest&&shop.Purchase("look_mint_star",2,"x").Status==PurchaseStatus.InvalidRequest&&shop.Purchase("look_mint_star",1," ").Status==PurchaseStatus.InvalidRequest,"Reject invalid count or request ID");
+    var lookPurchase=shop.Purchase("look_mint_star",1,"look");
+    Check(lookPurchase.Status==PurchaseStatus.Purchased&&lookPurchase.Profile.Wallet.Coins==933&&PetLooks.CanChoose(lookPurchase.Profile,"mint_star"),"Look purchase unlocks hatching but costs 67");
+    Check(lookPurchase.Profile.Pets.All(x=>x.LookKey=="classic_cat"),"Purchase does not change base appearance");
+    Check(new ShopService(new ProfileStore(shopPath)).Purchase("look_mint_star",1,"look").Profile.Wallet.Coins==933,"Same receipt after reload does not charge");
+    Check(shop.Purchase("look_mint_star",1,"again").Status==PurchaseStatus.AlreadyOwned&&shop.Purchase("look_cloud_wings",1,"look").Status==PurchaseStatus.InvalidRequest,"Duplicate ownership and mismatched receipt rejected");
+    var expressionBuy=shop.Purchase("expression_a_curious",3,"exp");
+    Check(expressionBuy.Status==PurchaseStatus.Purchased&&expressionBuy.Profile.Wallet.Coins==783&&ShopCatalog.Stock(expressionBuy.Profile,"a_curious")==3,"Expression quantity purchase grants exact stock");
+    Check(shop.Purchase("expression_a_curious",2,"exp").Status==PurchaseStatus.InvalidRequest,"Same request with different quantity rejected");
+    var repeat=shop.Purchase("expression_a_curious",1,"exp2");
+    Check(ShopCatalog.Stock(repeat.Profile,"a_curious")==4&&repeat.Profile.Wallet.Coins==733,"Repeat purchase increments stock");
+    Check(shop.Teach(Guid.NewGuid(),"a_curious").Status==TeachStatus.InvalidExpression&&shop.Teach(first,"neutral").Status==TeachStatus.InvalidExpression,"Unknown pet/built-in expression cannot consume stock");
+    var taught=shop.Teach(first,"a_curious");
+    Check(taught.Status==TeachStatus.Learned&&ShopCatalog.Stock(taught.Profile,"a_curious")==3&&taught.Profile.Pets.Single(x=>x.Id==first).EnabledExpressions!.Contains("a_curious"),"Teach consumes one and enables for that pet");
+    Check(shop.Teach(first,"a_curious").Status==TeachStatus.AlreadyLearned&&shopStore.LoadOrCreate(now).ExpressionStock["a_curious"]==3,"Duplicate learning no consumption");
+    Check(shop.Teach(secondPet.Id,"a_curious").Status==TeachStatus.Learned&&shopStore.LoadOrCreate(now).ExpressionStock["a_curious"]==2,"Second pet independently learns same expression");
+    Check(shop.Enable(first,"a_curious",false).Success&&!shopStore.LoadOrCreate(now).Pets.Single(x=>x.Id==first).EnabledExpressions!.Contains("a_curious")&&shopStore.LoadOrCreate(now).Pets.Single(x=>x.Id==secondPet.Id).EnabledExpressions!.Contains("a_curious"),"Expression enable flag independent between pets");
+    Check(!shop.Enable(first,"h_pout",true).Success&&shop.Teach(first,"h_pout").Status==TeachStatus.NoStock,"Unlearned expression cannot enable, missing stock cannot teach");
+    Check(!shop.Equip(first,"wings").Success,"Cannot equip unowned accessory");
+    shop.Purchase("accessory_wings",1,"wings");shop.Purchase("accessory_flower",1,"flower");
+    Check(shop.Equip(first,"wings").Success&&shop.Equip(secondPet.Id,"wings").Success,"Global accessory usable independently on both pets");
+    var replaced=shop.Equip(first,"flower").Profile;
+    Check(replaced.Pets.Single(x=>x.Id==first).AccessoryKey=="flower"&&replaced.Pets.Single(x=>x.Id==secondPet.Id).AccessoryKey=="wings","One accessory slot replaces without affecting other pet");
+    Check(shop.Unequip(first).Profile.Pets.Single(x=>x.Id==first).AccessoryKey==null&&shopStore.LoadOrCreate(now).Pets.Single(x=>x.Id==secondPet.Id).AccessoryKey=="wings","Unequip independent");
+    Check(!shop.Background(first,"bg_1").Success&&!shop.Background(Guid.NewGuid(),"plain").Success,"Background rejects unowned or nonexistent pet");
+    shop.Purchase("background_bg_1",1,"bg1");shop.Purchase("background_bg_2",1,"bg2");
+    shop.Background(first,"bg_1");shop.Background(secondPet.Id,"bg_1");shop.Background(first,"bg_2");
+    Check(shopStore.LoadOrCreate(now).Pets.Single(x=>x.Id==first).BackgroundKey=="bg_2"&&shopStore.LoadOrCreate(now).Pets.Single(x=>x.Id==secondPet.Id).BackgroundKey=="bg_1","Backgrounds are globally owned but individually equipped");
+    Check(shop.Background(first,"plain").Success&&shopStore.LoadOrCreate(now).Pets.Single(x=>x.Id==first).BackgroundKey=="plain","Default background free");
+    var legacy=shop.Purchase("collar",1,"collar");Check(legacy.Status==PurchaseStatus.Purchased&&shop.Equip(first,"collar").Success,"Hidden legacy collar retains domain API");
+    Check(shop.Purchase("shirt",1,"shirt").Status==PurchaseStatus.Purchased&&shop.Equip(first,"shirt").Profile.Pets.Single(x=>x.Id==first).LegacyEquipment!["clothing"]=="shirt","Hidden clothing slot preserved");
+    Check(shop.Unequip(first,"clothing").Profile.Pets.Single(x=>x.Id==first).LegacyEquipment!.Count==0,"Legacy clothing unequip");
+    shopStore.Update(p=>p with {Wallet=p.Wallet with {Coins=50}});
+    var race=new PurchaseResult[2];
+    Parallel.Invoke(()=>race[0]=shop.Purchase("accessory_eyes",1,"r1"),()=>race[1]=shop.Purchase("accessory_eyes",1,"r2"));
+    Check(race.Count(x=>x.Status==PurchaseStatus.Purchased)==1&&race.Count(x=>x.Status==PurchaseStatus.AlreadyOwned)==1&&shopStore.LoadOrCreate(now).Wallet.Coins==0,"Concurrent purchase grants ownership and deducts once");
+    Check(shop.Purchase("expression_h_pout",1,"poor").Status==PurchaseStatus.InsufficientResources,"Insufficient balance rejected");
+    shopStore.Update(p=>p with {Wallet=p.Wallet with {Coins=int.MaxValue},ExpressionStock=new Dictionary<string,int>(p.ExpressionStock){{"h_pout",int.MaxValue}}});
+    Check(shop.Purchase("expression_h_pout",1,"full").Status==PurchaseStatus.InvalidRequest&&ShopCatalog.MaxQuantity(shopStore.LoadOrCreate(now),ShopCatalog.Find("expression_h_pout")!)==0,"Expression inventory overflow rejected");
+    Check(shop.Purchase("expression_b_surprised",int.MaxValue,"huge").Status==PurchaseStatus.InsufficientResources,"Overflow-safe price multiplication");
+    Check(PetExpressions.ForState(75,21)==PetExpressions.Happy&&PetExpressions.ForState(100,20)==PetExpressions.Tired&&PetExpressions.ForState(74,21)==PetExpressions.Neutral,"Expression base mood / energy thresholds");
+    Check(PetExpressions.Choose(PetExpressions.Neutral,["a_curious"],ExpressionContext.Ambient,_=>0).Key=="a_curious"&&
+        PetExpressions.Choose(PetExpressions.Happy,["b_surprised"],ExpressionContext.Pet,_=>1)==PetExpressions.Happy,"Context filtering and neutral choice");
+    Check(PetExpressions.Choose(PetExpressions.Excited,["b_surprised"],ExpressionContext.Play,n=>n==2?1:0).Key=="b_surprised"&&
+        PetExpressions.Choose(PetExpressions.Excited,["b_surprised"],ExpressionContext.Play,_=>0)==PetExpressions.Excited,"50-percent nonneutral learned override");
+    Check(PetExpressions.ShouldShowTap(.199)&&!PetExpressions.ShouldShowTap(.20),"Tap bubble probability boundary");
+    var bubbles=new PetBubblePolicy();Check(!bubbles.CanShowAmbient(PetExpressions.Neutral,0)&&bubbles.CanShowAmbient(PetExpressions.Happy,0),"Neutral bubble suppressed");
+    bubbles.RecordAmbientBubble(0);Check(!bubbles.CanShowAmbient(PetExpressions.Happy,44999)&&bubbles.CanShowAmbient(PetExpressions.Happy,45000),"Ambient cooldown boundary");
+    bubbles.RecordAmbientBubble(45000);bubbles.RecordAmbientBubble(90000);
+    Check(!bubbles.CanShowAmbient(PetExpressions.Happy,299999)&&bubbles.CanShowAmbient(PetExpressions.Happy,300000),"Three per five minute window boundary");
+    Console.WriteLine($"Stage 4: {count} checks passed.");
 }
 finally
 {

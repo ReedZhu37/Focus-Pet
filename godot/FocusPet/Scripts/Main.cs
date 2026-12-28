@@ -42,6 +42,7 @@ public partial class Main : Control
         {
             var store = new ProfileStore(path);
             _petService = new PetService(store, _testClock);
+            _shopService = new ShopService(store, _testClock);
             _service = new FocusSessionService(store, _testClock,
                 _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null);
             _view = _service.Open();
@@ -64,6 +65,8 @@ public partial class Main : Control
                 GD.Print("FOCUSPET_STAGE2_READY");
                 RunPetSmoke(store);
                 GD.Print("FOCUSPET_STAGE3_READY");
+                RunShopSmoke(store);
+                GD.Print("FOCUSPET_STAGE4_READY");
                 GetTree().Quit(0);
             }
         }
@@ -176,7 +179,7 @@ public partial class Main : Control
             case Screen.Companion: RenderCompanions(); break;
         }
         RenderCollection();
-        Clear(_shop); Say(_shop, "Shop is planned for Stage 4.");
+        RenderShop();
         Clear(_settings); Say(_settings, $"Daily goal: {profile.Settings.DailyGoalMinutes} minutes");
         RenderHistory();
     }

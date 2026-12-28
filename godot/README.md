@@ -5,10 +5,10 @@ This is a staged rewrite of the Android FocusPet MVP, kept alongside the unchang
 ## Run
 
 - Godot 4.8 **stable .NET**, .NET 10 SDK (C# 14). Use the .NET editor, not the standard build.
-- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pet selection, interactions, and hatching are functional; shop and final presentation are later stages.
+- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pets, hatching, shop and wardrobe are functional; final presentation and native platform integration are later stages.
 - `dotnet run --project godot/Tests/FocusPet.Tests.csproj` runs the package-free domain regression suite.
 - `dotnet build godot/FocusPet/FocusPet.csproj` compiles the engine project.
-- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE3_READY` and exit 0. Never test with the real profile path.
+- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE4_READY` and exit 0. Never test with the real profile path.
 
 ## Architecture
 
@@ -71,3 +71,11 @@ Stage 1 foundation completed on 2026-12-28:
 - Original defect: `FocusRepository.selectPet` first clears selection then selects by ID as two operations; an invalid ID or interrupted operation can clear the active companion. Port validates existence and updates a single persisted selected ID. Test covers invalid selection preserving prior companion. No numeric or design changes.
 - Verified .NET 10.0.404, Godot 4.8 stable Mono Linux: 85/85 domain checks and 19/19 scene interactions (8 focus + 11 pet); zero compilation warnings/errors, `FOCUSPET_STAGE3_READY`, exit 0. Domain tests cover draft restart/back, name code points, ownership, insufficient balance, concurrent and repeat final confirmation, selected-pet XP, interaction thresholds. Actual rendered art, visual layout, OS lifecycle and physical mobile devices remain untested.
 - User confirmed original cumulative-focus algorithm remains XP-based. Stage 4: shop products, purchases, cosmetics/accessories/backgrounds, per-pet expressions, inventory/ownership and idempotency; use PetLooks in the shop rather than redefine those keys. Presentation/animation final polish later.
+
+### Stage 4 (2026-12-28)
+- Implemented all 39 visible products (7 looks at 67 Coins; 8 expressions, 10 accessories, 14 backgrounds at 50 each). The 3 original hidden legacy cosmetic products retain Core purchase and equipment APIs without appearing in shop filters, matching the upstream regression tests. Eggs remain focus drops only. All prices, accessory positioning metadata, expression context and mood/energy thresholds retained.
+- Global look ownership unlocks new hatch appearance without changing existing pets; global accessory/background unlocks can be equipped separately on each pet. One accessory slot replaces the previous item; plain is always available. Original legacy clothing/decoration slots are persisted without adding controls that did not exist upstream.
+- Repeated expression purchases accept quantities bounded by balance/stock capacity; teach consumes one item, enables the learned expression for that pet, refuses duplicate learning, and permits only learned expressions to be toggled. Purchase receipt guards exact product and quantity; concurrent ownership purchases charge once and numeric overflow is rejected. Core validates real pet identity (the source's positive-ID-only preference functions could otherwise write orphan per-pet entries).
+- Native Godot shop filters, purchase confirmation and quantity, wardrobe accessories/expressions/backgrounds, positive-stock inventory and teach confirmation, per-pet toggles and return navigation are wired. Expression selector and ambient rate policy implemented and tested; focus/ambient bubble presentation, artwork layering and all polished animation are Stage 5.
+- Verified on .NET 10.0.404 / Godot 4.8 stable Mono Linux: 124/124 domain checks, 29/29 scene interactions (8 focus + 11 pet + 10 shop), build 0 warnings/errors, `FOCUSPET_STAGE4_READY`, exit 0. No real rendered window or mobile device acceptance.
+- Next: Stage 5 presentation parity (native reusable Control components, pet visual and expression bubble policies, home/collection cards, reward/hatch animations, history background snapshot, settings daily goal/reset/debug controls); use original placeholder art while checking rights, not copied source art without permission. Stage 6 native platform lifecycle, notifications, export and device verification.

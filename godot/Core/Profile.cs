@@ -11,7 +11,8 @@ public record Pet(Guid Id, string TemplateId, string Name, string Species, strin
     string LookKey, string AppearanceData, string Description, DateTimeOffset HatchedAt,
     int Mood = 100, int Energy = 100, DateTimeOffset? LastInteraction = null,
     Guid? HatchRequestId = null, string? AccessoryKey = null, string BackgroundKey = "plain",
-    string[]? LearnedExpressions = null, string[]? EnabledExpressions = null)
+    string[]? LearnedExpressions = null, string[]? EnabledExpressions = null,
+    Dictionary<string,string>? LegacyEquipment = null)
 {
     public int Level => 1 + Experience / 100;
 }

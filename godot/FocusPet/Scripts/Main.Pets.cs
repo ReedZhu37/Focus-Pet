@@ -8,7 +8,7 @@ namespace FocusPet.Presentation;
 public partial class Main
 {
     private PetService _petService = null!;
-    private enum PetScreen { List, Detail, HatchEntry, Draft, Success }
+    private enum PetScreen { List, Detail, HatchEntry, Draft, Success, Customize, ExpressionInventory }
     private PetScreen _petScreen;
     private Guid _detailId;
     private string _petFeedback = "";
@@ -40,6 +40,8 @@ public partial class Main
             case PetScreen.HatchEntry: RenderHatchEntry(); break;
             case PetScreen.Draft: RenderHatchDraft(); break;
             case PetScreen.Success: RenderHatchSuccess(); break;
+            case PetScreen.Customize: RenderCustomize(); break;
+            case PetScreen.ExpressionInventory: RenderExpressionInventory(); break;
         }
     }
 
@@ -47,7 +49,7 @@ public partial class Main
     {
         Say(_collection, "Pet collection", 24);
         var w = _view.Profile.Wallet;
-        Action(_collection, "OpenShop", $"Coins: {w.Coins} · Shop", () => _tabs.CurrentTab = 2);
+        Action(_collection, "OpenShop", $"Coins: {w.Coins} · Shop", () => OpenShop(ShopCategory.All));
         Action(_collection, "OpenHatch", $"Eggs: {w.Eggs} · Essence: {w.Essence} · Hatch",
             () => { _petScreen = PetScreen.HatchEntry; Render(); });
         foreach (var pet in _view.Profile.Pets)
@@ -90,12 +92,17 @@ public partial class Main
                     InteractionResult.LowEnergy => "Your pet needs to rest before playing again.",
                     _ => "This pet is no longer available."
                 };
+                if (result.Result == InteractionResult.Updated)
+                {
+                    var updated = result.Profile.Pets.Single(x => x.Id == pet.Id);
+                    var (baseline, context) = PetExpressions.ForAction(interaction);
+                    var expression = PetExpressions.Choose(baseline, updated.EnabledExpressions, context, Random.Shared.Next);
+                    _petFeedback += "  " + expression.Text;
+                }
                 Render();
             });
         }
-        // Stage 4 will implement the separate customization screen.
-        var customize = Action(_collection, "Customize", "Customize (Stage 4)", () => { });
-        customize.Disabled = true;
+        Action(_collection, "Customize", "Customize", () => { _customizeSection = CustomizeSection.Accessories; _petScreen = PetScreen.Customize; Render(); });
     }
 
     private void RenderHatchEntry()
