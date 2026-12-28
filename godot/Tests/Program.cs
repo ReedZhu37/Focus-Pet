@@ -270,7 +270,28 @@ try
     bubbles.RecordAmbientBubble(0);Check(!bubbles.CanShowAmbient(PetExpressions.Happy,44999)&&bubbles.CanShowAmbient(PetExpressions.Happy,45000),"Ambient cooldown boundary");
     bubbles.RecordAmbientBubble(45000);bubbles.RecordAmbientBubble(90000);
     Check(!bubbles.CanShowAmbient(PetExpressions.Happy,299999)&&bubbles.CanShowAmbient(PetExpressions.Happy,300000),"Three per five minute window boundary");
-    Console.WriteLine($"Stage 4: {count} checks passed.");
+    // Stage 5 settings and reward visual plan. Reset is tested on the separate shop fixture only.
+    var settings=new SettingsService(shopStore,petClock);
+    Check(settings.SetDailyGoal(15).Settings.DailyGoalMinutes==15&&settings.SetDailyGoal(240).Settings.DailyGoalMinutes==240,"Save both valid goal boundaries");
+    Check(settings.SetDailyGoal(0).Settings.DailyGoalMinutes==15&&settings.SetDailyGoal(999).Settings.DailyGoalMinutes==240,
+        "Original store clamps direct goal values");
+    Check(new ProfileStore(shopPath).LoadOrCreate(now).Settings.DailyGoalMinutes==240,"Goal remains after reopen");
+#if DEBUG
+    var debugBefore=shopStore.LoadOrCreate(now);
+    var debug=settings.AddDebugResources(10,-100,3);
+    Check(debug.Wallet.Coins==int.MaxValue&&debug.Wallet.Essence==debugBefore.Wallet.Essence&&debug.Wallet.Eggs==debugBefore.Wallet.Eggs+3,
+        "Debug grants clamp overflow and ignore negative amounts");
+#endif
+    var reset= settings.Reset();
+    Check(reset.Pets.Length==1&&reset.Pets[0].Name=="Toast"&&reset.SelectedPetId!=first&&reset.Wallet==new Wallet(),"Reset creates fresh starter and empty wallet");
+    Check(reset.PurchaseReceipts.Length==0&&reset.OwnedAccessoryKeys.Length==0&&reset.OwnedBackgroundKeys.Length==0&&reset.OwnedLookKeys.Length==0&&reset.ExpressionStock.Count==0&&reset.Sessions.Length==0&&reset.Settings.DailyGoalMinutes==60,"Reset clears ownership, inventory, history, settings");
+    var resetReopen=new ProfileStore(shopPath).LoadOrCreate(now);
+    Check(resetReopen.SelectedPetId==reset.SelectedPetId&&resetReopen.Wallet==new Wallet(),"Reset persists across reopen");
+    var pr=RewardParticlePlan.Create(new Reward(240,100,5,true));
+    Check(pr.Count==31&&pr.Count(x=>x.Kind==ParticleKind.Coin)==24&&pr.Count(x=>x.Kind==ParticleKind.Essence)==5&&
+        pr.Single(x=>x.Kind==ParticleKind.XP).Intensity==1f&&pr.Count(x=>x.Kind==ParticleKind.Egg)==1,"Reward particles respect count, cap and intensity");
+    Check(RewardParticlePlan.Create(new Reward()).Count==0&&Math.Abs(RewardParticlePlan.Create(new Reward(120)).Single().Intensity-.8f)<.0001f,"No empty-reward particles and XP intensity curve");
+    Console.WriteLine($"Stage 5: {count} checks passed.");
 }
 finally
 {

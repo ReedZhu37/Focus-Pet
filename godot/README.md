@@ -5,10 +5,10 @@ This is a staged rewrite of the Android FocusPet MVP, kept alongside the unchang
 ## Run
 
 - Godot 4.8 **stable .NET**, .NET 10 SDK (C# 14). Use the .NET editor, not the standard build.
-- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pets, hatching, shop and wardrobe are functional; final presentation and native platform integration are later stages.
+- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pets, hatching, shop, wardrobe, settings and vector placeholder presentation are functional; native platform integration and hands-on graphical acceptance remain.
 - `dotnet run --project godot/Tests/FocusPet.Tests.csproj` runs the package-free domain regression suite.
 - `dotnet build godot/FocusPet/FocusPet.csproj` compiles the engine project.
-- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE4_READY` and exit 0. Never test with the real profile path.
+- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE5_READY` and exit 0. Never test with the real profile path.
 
 ## Architecture
 
@@ -79,3 +79,10 @@ Stage 1 foundation completed on 2026-12-28:
 - Native Godot shop filters, purchase confirmation and quantity, wardrobe accessories/expressions/backgrounds, positive-stock inventory and teach confirmation, per-pet toggles and return navigation are wired. Expression selector and ambient rate policy implemented and tested; focus/ambient bubble presentation, artwork layering and all polished animation are Stage 5.
 - Verified on .NET 10.0.404 / Godot 4.8 stable Mono Linux: 124/124 domain checks, 29/29 scene interactions (8 focus + 11 pet + 10 shop), build 0 warnings/errors, `FOCUSPET_STAGE4_READY`, exit 0. No real rendered window or mobile device acceptance.
 - Next: Stage 5 presentation parity (native reusable Control components, pet visual and expression bubble policies, home/collection cards, reward/hatch animations, history background snapshot, settings daily goal/reset/debug controls); use original placeholder art while checking rights, not copied source art without permission. Stage 6 native platform lifecycle, notifications, export and device verification.
+
+### Stage 5 (2026-12-28)
+- Native reusable pet card and vector-art Controls, cream/pink/lavender theme, two-column shop grid, XP progress, responsive expanded viewport, saved-background history preview, per-pet accessory/background layer positions, interactive pet motions and ambient/tap expression policy, egg animation placeholder, finish celebration and original reward-particle plan (24-coin cap, XP intensity) connected to existing UI. Original PNG/JPG/GIF/font assets remain unmodified in the upstream tree; vector shapes are independently drawn placeholders, not a recreation of the original art.
+- Settings includes daily goal validation (15–240), about, explicit reset confirmation; reset publishes a fresh starter profile atomically and clears wallet, history, settings, ownership, equipment and purchases. Debug-only add resources/presets retain original rules, guarded by compile-time DEBUG and runtime debug build; no release UI.
+- Original code defect: MainActivity.showHome calls reset("Focus"), but refreshCalendarScreen checks "Focus Grove", so the day-rollover refresh can miss the home screen. Port checks calendar dates instead of screen-title strings; test confirms daily time resets at midnight and lifetime remains unchanged (original XP-based cumulative algorithm, as requested).
+- Verified in Linux Godot 4.8 stable Mono, .NET 10.0.404: 133/133 domain checks and 42/42 scene interactions including settings, reward particle binding, midnight refresh, visual component references, expression expiry, history snapshot and reset confirmation; Debug and ExportRelease compilation 0 warnings/errors. Headless final run exits 0 without leaked-resource errors. Actual rendered window could not be inspected: isolated Xorg dummy display could not establish listening sockets in the cloud environment. No visual parity/device acceptance claimed.
+- Next Stage 6: release export, real desktop display smoke where available, mobile lifecycle/native notification adapter and device verification, migration/power-loss scope. Actual use of upstream assets in a distribution requires confirmed rights. No user data changed by automated tests (disposable profiles only).

@@ -23,7 +23,7 @@ public partial class Main
         foreach (var pet in _view.Profile.Pets)
         {
             var selected = pet.Id == _view.Profile.SelectedPetId;
-            Action(_home, "Choose_" + pet.Id.ToString("N"),
+            PetCard(_home,pet, "Choose_" + pet.Id.ToString("N"),
                 $"{pet.Name} · {pet.Rarity} · Lv {pet.Level}" + (selected ? " · Selected" : ""),
                 () => { Adopt(_petService.Select(pet.Id)); _screen = Screen.Home; Render(); });
         }
@@ -55,10 +55,9 @@ public partial class Main
         foreach (var pet in _view.Profile.Pets)
         {
             var selected = pet.Id == _view.Profile.SelectedPetId;
-            Action(_collection, "Pet_" + pet.Id.ToString("N"),
+            PetCard(_collection,pet, "Pet_" + pet.Id.ToString("N"),
                 $"{pet.Name} · {pet.Rarity} · Level {pet.Level}" + (selected ? " · Selected companion" : ""),
                 () => { _detailId = pet.Id; _petFeedback = ""; _petScreen = PetScreen.Detail; Render(); });
-            _collection.AddChild(new ProgressBar { MaxValue = 100, Value = pet.Experience % 100 });
         }
     }
 
@@ -68,6 +67,7 @@ public partial class Main
         if (pet == null) { _petScreen = PetScreen.List; RenderPetList(); return; }
         Action(_collection, "BackCollection", "Back to collection", () => { _petScreen = PetScreen.List; Render(); });
         Say(_collection, $"{pet.Name}'s details", 24);
+        _detailVisual=Art(_collection,"DetailArt",Snapshot(pet),pet,true,height:180);
         Say(_collection, $"{pet.Rarity} companion{(pet.Id == _view.Profile.SelectedPetId ? " · Selected" : "")}\nLevel {pet.Level} · {pet.Experience} XP\nMood / energy: {pet.Mood} / {pet.Energy}",
             18, "PetMeta");
         _collection.AddChild(new ProgressBar { MaxValue = 100, Value = pet.Experience % 100 });
@@ -92,14 +92,9 @@ public partial class Main
                     InteractionResult.LowEnergy => "Your pet needs to rest before playing again.",
                     _ => "This pet is no longer available."
                 };
-                if (result.Result == InteractionResult.Updated)
-                {
-                    var updated = result.Profile.Pets.Single(x => x.Id == pet.Id);
-                    var (baseline, context) = PetExpressions.ForAction(interaction);
-                    var expression = PetExpressions.Choose(baseline, updated.EnabledExpressions, context, Random.Shared.Next);
-                    _petFeedback += "  " + expression.Text;
-                }
                 Render();
+                if(result.Result==InteractionResult.Updated)_detailVisual?.Play(interaction);
+                else if(result.Result==InteractionResult.LowEnergy)_detailVisual?.ShowTired();
             });
         }
         Action(_collection, "Customize", "Customize", () => { _customizeSection = CustomizeSection.Accessories; _petScreen = PetScreen.Customize; Render(); });
@@ -109,6 +104,7 @@ public partial class Main
     {
         Action(_collection, "BackHatchEntry", "Back to collection", () => { _petScreen = PetScreen.List; Render(); });
         Say(_collection, "Pet Egg hatching", 24);
+        Art(_collection,"EggArt",null,egg:true,height:185);
         var wallet = _view.Profile.Wallet;
         Say(_collection, $"Pet Eggs: {wallet.Eggs}\nLife Essence: {wallet.Essence} / {PetService.HatchEssenceCost} required");
         var hatch = Action(_collection, "StartHatch", "Start customization", () =>
@@ -177,16 +173,19 @@ public partial class Main
                     if (looks[i].Key == draft.LookKey) select.Select(i);
                 }
                 _collection.AddChild(select);
+                var lookArt=Art(_collection,"LookArt",new PetVisual(null,draft.Name,"Pet",draft.LookKey,draft.LookKey,null,"plain"));
                 var preview = Say(_collection, "Preview: " + draft.LookKey, 20, "LookPreview");
                 select.ItemSelected += index => Run(() =>
                 {
                     Adopt(_petService.ChooseLook(draft.Id, looks[(int)index].Key));
                     preview.Text = "Preview: " + _view.Profile.HatchDraft!.LookKey;
+                    lookArt.Snapshot=lookArt.Snapshot! with {LookKey=_view.Profile.HatchDraft.LookKey};lookArt.QueueRedraw();
                 });
                 Action(_collection, "AdvanceLook", "Preview pet", () => { Adopt(_petService.AdvanceAppearance(draft.Id)); Render(); });
                 break;
             case HatchStep.Preview:
                 Say(_collection, "Preview your pet", 24);
+                Art(_collection,"HatchPreviewArt",new PetVisual(null,draft.Name,"Pet",draft.LookKey,draft.LookKey,null,"plain"),height:175);
                 Say(_collection, $"Name: {draft.Name}\nAppearance: {draft.LookKey}\nCost: 1 Egg + 100 Essence", 20);
                 var status = Say(_collection, "", 16, "HatchValidation");
                 Action(_collection, "ConfirmHatch", "Confirm and add to collection", () =>
@@ -207,6 +206,7 @@ public partial class Main
         { _petScreen = PetScreen.List; RenderPetList(); return; }
         var pet = _view.Profile.Pets.Single(x => x.Id == id);
         Say(_collection, "Hatched successfully!", 24);
+        Art(_collection,"HatchSuccessArt",Snapshot(pet),pet,celebration:true,height:180);
         Say(_collection, $"{pet.Name} has been added to your Collection.");
         Action(_collection, "AcknowledgeHatch", "OK", () =>
         {

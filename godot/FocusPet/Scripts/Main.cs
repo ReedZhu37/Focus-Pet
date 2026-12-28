@@ -20,6 +20,9 @@ public partial class Main : Control
     private bool _smoke, _ready;
     private TestClock? _testClock;
     private double _calendarRefreshElapsed;
+    private DateOnly _calendarDay;
+    private Guid? _historyDetailId;
+    private DateOnly CalendarDay()=>DateOnly.FromDateTime((_testClock?.GetUtcNow()??DateTimeOffset.Now).DateTime);
     private enum Screen { Home, Setup, Active, Finish, Claim, Companion }
     private Screen _screen;
     private Session? _finished;
@@ -28,6 +31,8 @@ public partial class Main : Control
 
     public override void _Ready()
     {
+        using(var theme=CreateFocusTheme()) Theme=theme;
+        RenderingServer.SetDefaultClearColor(new Color("#FFFDF0"));
         _summary = GetNode<Label>("%Summary");
         _tabs = GetNode<TabContainer>("%Tabs");
         _smoke = Array.IndexOf(OS.GetCmdlineUserArgs(), "--smoke-test") >= 0;
@@ -43,6 +48,7 @@ public partial class Main : Control
             var store = new ProfileStore(path);
             _petService = new PetService(store, _testClock);
             _shopService = new ShopService(store, _testClock);
+            _settingsService = new SettingsService(store, _testClock);
             _service = new FocusSessionService(store, _testClock,
                 _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null);
             _view = _service.Open();
@@ -67,10 +73,21 @@ public partial class Main : Control
                 GD.Print("FOCUSPET_STAGE3_READY");
                 RunShopSmoke(store);
                 GD.Print("FOCUSPET_STAGE4_READY");
-                GetTree().Quit(0);
+                RunVisualSmoke();
+                RunSettingsSmoke();
+                GD.Print("FOCUSPET_STAGE5_READY");
+                QuitSmokeAfterFrames();
             }
         }
         catch (Exception exception) { ShowFailure(exception); }
+    }
+
+    private async void QuitSmokeAfterFrames()
+    {
+        // Allow queued nodes and native resources from the scripted interactions to be retired.
+        await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+        GetTree().Quit(0);
     }
 
     public override void _ExitTree()
@@ -92,10 +109,16 @@ public partial class Main : Control
             if (remaining == 0 && !active.Paused) { Run(() => Ended(_service.Tick(), active.SessionId)); return; }
             UpdateClock(remaining);
         }
-        else if (_screen == Screen.Home && (_calendarRefreshElapsed += delta) >= 15)
+        else if ((_calendarRefreshElapsed += delta) >= 15)
         {
             _calendarRefreshElapsed = 0;
             if (_todayLabel != null && _goalProgress != null) RefreshDaily();
+            var day=CalendarDay();
+            if(day!=_calendarDay)
+            {
+                _calendarDay=day;
+                if(_historyDetailId==null)RenderHistory();
+            }
         }
     }
 
@@ -134,7 +157,7 @@ public partial class Main : Control
     private Button Action(Container parent, string name, string text, Action action)
     {
         var b = new Button { Name = name, Text = text, CustomMinimumSize = new Vector2(0, 44),
-            SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis };
         b.Pressed += () => Run(action);
         parent.AddChild(b);
         return b;
@@ -157,6 +180,7 @@ public partial class Main : Control
 
     private void Render()
     {
+        _calendarDay=CalendarDay();
         var profile = _view.Profile;
         var pet = profile.Pets.Single(x => x.Id == profile.SelectedPetId);
         _summary.Text = $"{pet.Name}  ·  Level {pet.Level}\nCoins {profile.Wallet.Coins}  |  Essence {profile.Wallet.Essence}  |  Eggs {profile.Wallet.Eggs}";
@@ -180,7 +204,7 @@ public partial class Main : Control
         }
         RenderCollection();
         RenderShop();
-        Clear(_settings); Say(_settings, $"Daily goal: {profile.Settings.DailyGoalMinutes} minutes");
+        RenderSettings();
         RenderHistory();
     }
 
@@ -199,7 +223,7 @@ public partial class Main : Control
     {
         Say(_home, "Focus with your companion", 24);
         if (_notice != null) { Say(_home, _notice, 16); _notice = null; }
-        Action(_home, "ChooseCompanion", $"{pet.Name} · Level {pet.Level} · {pet.Experience} XP  (Choose companion)",
+        PetCard(_home,pet, "ChooseCompanion", $"{pet.Name} · Lv {pet.Level}  (Choose)",
             () => { _screen = Screen.Companion; Render(); });
         _todayLabel = Say(_home, "", 22, "Today");
         _goalProgress = new ProgressBar { Name = "Goal" }; _home.AddChild(_goalProgress);
@@ -245,6 +269,7 @@ public partial class Main : Control
         _home.AddChild(_progress);
         UpdateClock(_view.RemainingMilliseconds);
         Say(_home, $"{running.Visual?.Name ?? "Your pet"} is cheering you on.");
+        Art(_home,"FocusArt",running.Visual,_view.Profile.Pets.FirstOrDefault(p=>p.Id==running.Visual?.PetId),true,height:200);
         Action(_home, "PauseResume", active.Paused ? "Resume" : "Pause", () =>
         {
             _view = active.Paused ? _service.Resume() : _service.Pause();
@@ -288,6 +313,7 @@ public partial class Main : Control
     {
         var session = _finished ?? _view.Pending ?? throw new InvalidOperationException("Missing finished session.");
         Say(_home, "Session complete!", 26);
+        Art(_home,"CelebrationArt",session.Visual,celebration:true,height:185);
         Say(_home, $"{FocusSessionService.DisplayLabel(session.Label)}\n{session.ActualMinutes} minutes focused.");
         Say(_home, session.Status == SessionStatus.Unclaimed ? "Your rewards are ready to claim." : "No rewards earned.");
         Action(_home, "Continue", session.Status == SessionStatus.Unclaimed ? "Continue to claim" : "Continue", () =>
@@ -300,6 +326,7 @@ public partial class Main : Control
     {
         var session = _view.Pending ?? throw new InvalidOperationException("Missing pending reward.");
         Say(_home, "Claim rewards", 26);
+        _home.AddChild(new RewardBurstCanvas{Name="RewardBurst",Reward=session.Reward,CustomMinimumSize=new Vector2(0,84)});
         Rewards(_home, session.Reward);
         Action(_home, "Claim", "Claim rewards", () =>
         {
@@ -322,13 +349,17 @@ public partial class Main : Control
     private void RenderHistory(Session? detail = null)
     {
         Clear(_stats);
+        _historyDetailId=detail?.Id;
         if (detail != null)
         {
             Action(_stats, "BackHistory", "Back", () => RenderHistory());
             Say(_stats, FocusSessionService.DisplayLabel(detail.Label), 24);
             Say(_stats, $"{Status(detail)}\nStarted: {detail.StartedAt.ToLocalTime():g}\nEnded: {detail.EndedAt?.ToLocalTime():g}\nPlanned: {detail.PlannedMinutes}m\nActual: {detail.ActualMinutes}m");
             Say(_stats, $"Companion: {detail.Visual?.Name ?? "—"}\nSaved look: {detail.Visual?.LookKey ?? "—"}\nBackground: {detail.Visual?.BackgroundKey ?? "plain"}");
-            Rewards(_stats, detail.Reward); return;
+            Art(_stats,"HistoryArt",detail.Visual,backgroundOnly:true,height:140);
+            if(detail.Status==SessionStatus.Claimed) Rewards(_stats, detail.Reward);
+            else if(detail.Status==SessionStatus.Unclaimed) Say(_stats,"Rewards are waiting to be claimed.");
+            else Say(_stats,"No completion rewards were granted."); return;
         }
         var summary = _service.Summarize(_view.Profile);
         Say(_stats, "Focus statistics", 24);
@@ -354,7 +385,7 @@ public partial class Main : Control
         _testClock.Advance(TimeSpan.FromHours(1)); Check(_view.Profile.ActiveSession!.Paused && _view.RemainingMilliseconds == 180_000, "pause");
         Press("PauseResume"); _testClock.Advance(TimeSpan.FromMinutes(3)); AdvanceUi(0);
         Check(_screen == Screen.Finish && _view.Pending?.Reward.Xp == 5, "natural finish");
-        Press("Continue"); Press("Claim"); Check(_screen == Screen.Home && _view.Profile.Wallet.Experience == 5, "claim once and return home");
+        Press("Continue"); Check(Find<RewardBurstCanvas>(_home,"RewardBurst").ParticleCount>0,"reward particle plan bound to claim scene"); Press("Claim"); Check(_screen == Screen.Home && _view.Profile.Wallet.Experience == 5, "claim once and return home");
         Press("MoreHistory");
         var id = _view.Profile.Sessions.Single().Id;
         Find<Button>(_stats, "History_" + id.ToString("N")).EmitSignal(Button.SignalName.Pressed);

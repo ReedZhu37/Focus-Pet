@@ -37,19 +37,31 @@ public partial class Main
         _shop.AddChild(filter);
         filter.ItemSelected+=index=>Run(()=>{_category=(ShopCategory)filter.GetItemId((int)index);_shopFeedback="";RenderShop();});
         if(_shopFeedback.Length>0)Say(_shop,_shopFeedback,16,"ShopFeedback");
+        var grid=new GridContainer{Columns=2,SizeFlagsHorizontal=SizeFlags.ExpandFill};
+        grid.AddThemeConstantOverride("h_separation",8);grid.AddThemeConstantOverride("v_separation",8);_shop.AddChild(grid);
         foreach(var item in ShopCatalog.Filter(_category))
         {
+            var panel=new PanelContainer{SizeFlagsHorizontal=SizeFlags.ExpandFill};
+            grid.AddChild(panel);
+            var card=new VBoxContainer{SizeFlagsHorizontal=SizeFlags.ExpandFill};panel.AddChild(card);
             var repeat=item.Repeatable;
             var owned=ShopCatalog.Owns(_view.Profile,item);
             var max=ShopCatalog.MaxQuantity(_view.Profile,item);
             var name=item.Kind==ProductKind.Expression?item.Key[..1].ToUpperInvariant()+" · "+item.Name+" expression":item.Name;
-            Say(_shop,$"{name}  ·  {item.Price} Coins",18);
+            if(!repeat)
+            {
+                var look=item.Kind==ProductKind.Look?item.Key:"classic_cat";
+                var visual=new PetVisual(null,item.Name,"Pet",look,look,item.Kind==ProductKind.Accessory?item.Key:null,
+                    item.Kind==ProductKind.Background?item.Key:"plain");
+                Art(card,"ProductArt_"+item.Id,visual,backgroundOnly:item.Kind==ProductKind.Background,height:95);
+            }
+            Say(card,$"{name}  ·  {item.Price} Coins",16);
             if(repeat)
             {
-                Say(_shop, PetExpressions.Learnable.Single(x=>x.Key==item.Key).Text+
+                Say(card, PetExpressions.Learnable.Single(x=>x.Key==item.Key).Text+
                     $"  |  Stock: {ShopCatalog.Stock(_view.Profile,item.Key)}",16);
             }
-            var buy=Action(_shop,"Buy_"+item.Id,owned?"Owned":max>0?"Buy":repeat&&_view.Profile.Wallet.Coins>=item.Price?"Inventory full":"Not enough Coins",
+            var buy=Action(card,"Buy_"+item.Id,owned?"Owned":max>0?"Buy":repeat&&_view.Profile.Wallet.Coins>=item.Price?"Inventory full":"Not enough Coins",
                 ()=>ConfirmPurchase(item));
             buy.Disabled=max<=0;
         }
@@ -116,6 +128,7 @@ public partial class Main
         if(pet==null){_petScreen=PetScreen.List;RenderPetList();return;}
         Action(_collection,"BackCustomize","Back to pet",()=>{_petScreen=PetScreen.Detail;Render();});
         Say(_collection,$"Customize {pet.Name}",24);
+        Art(_collection,"CustomizeArt",Snapshot(pet),pet,height:170);
         Say(_collection,$"Base look: {pet.LookKey}  ·  Wearing: {pet.AccessoryKey??"None"}\nBackground: {pet.BackgroundKey}");
         var row=new HBoxContainer();_collection.AddChild(row);
         foreach(var section in Enum.GetValues<CustomizeSection>())
