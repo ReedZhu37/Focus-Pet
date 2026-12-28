@@ -51,7 +51,7 @@ public sealed class FocusSessionService
         if (label.Length > 60) throw new ArgumentException("Session label must be at most 60 characters.", nameof(label));
         return Change(p =>
         {
-            if (p.ActiveSession is not null || p.Sessions.Any(s => s.Status == SessionStatus.Unclaimed))
+            if (p.ActiveSession is not null || p.HatchDraft is not null || p.Sessions.Any(s => s.Status == SessionStatus.Unclaimed))
                 throw new InvalidOperationException("Finish and claim the current session first.");
             var now = _clock.GetUtcNow();
             var pet = p.Pets.Single(x => x.Id == p.SelectedPetId);

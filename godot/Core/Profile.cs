@@ -60,6 +60,14 @@ public record Profile
             Pets.Select(p => p.Id).Distinct().Count() != Pets.Length ||
             SelectedPetId is null || Pets.All(p => p.Id != SelectedPetId))
             throw new InvalidDataException("Invalid pet collection or selected companion.");
+        if (Pets.Where(p => p.HatchRequestId.HasValue).Select(p => p.HatchRequestId).Distinct().Count()
+            != Pets.Count(p => p.HatchRequestId.HasValue) ||
+            LastHatchedPetId.HasValue && Pets.All(p => p.Id != LastHatchedPetId))
+            throw new InvalidDataException("Invalid hatch result or duplicate hatch request.");
+        if (HatchDraft is { } draft && (draft.Id == Guid.Empty || draft.Name is null ||
+            draft.Name.Length > PetService.MaxDraftNameUtf16 || !Enum.IsDefined(draft.Step) ||
+            Pets.Any(p => p.HatchRequestId == draft.Id)))
+            throw new InvalidDataException("Invalid hatch draft.");
         if (Sessions.Any(s => s is null || s.Id == Guid.Empty || s.PlannedMinutes is < 5 or > 240 ||
             s.ActualMinutes < 0 || s.ActualMinutes > s.PlannedMinutes || s.Reward is null ||
             !Enum.IsDefined(s.Status) || s.Reward.Xp < 0 || s.Reward.Coins < 0 || s.Reward.Essence < 0) ||

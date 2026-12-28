@@ -122,7 +122,92 @@ try
     Throws<ArgumentOutOfRangeException>(() => service.Start(4),"Duration below minimum rejected");
     Throws<ArgumentOutOfRangeException>(() => service.Start(241),"Duration above maximum rejected");
     Throws<ArgumentException>(() => service.Start(10,new string('x',61)),"Label over 60 rejected");
-    Console.WriteLine($"Stage 2: {count} checks passed.");
+    // Stage 3: use separate disposable wallet and deterministic time.
+    var petPath = Path.Combine(dir,"pets.json");
+    var petClock = new FakeClock(now);
+    var petStore = new ProfileStore(petPath);
+    var initialPets = petStore.LoadOrCreate(now);
+    var starter = initialPets.SelectedPetId!.Value;
+    var petService = new PetService(petStore, petClock);
+    Check(petService.BeginHatch().HatchDraft == null, "Hatch with zero resources not started");
+    petStore.Update(p => p with { Wallet = p.Wallet with { Eggs = 1, Essence = 99 } });
+    Check(petService.BeginHatch().HatchDraft == null, "Hatch requires all 100 essence");
+    petStore.Update(p => p with { Wallet = p.Wallet with { Essence = 100, Coins = 17 },
+        OwnedLookKeys = ["mint_star", "unknown_test"] });
+    var draftState = petService.BeginHatch();
+    var draftId = draftState.HatchDraft!.Id;
+    Check(draftState.Pets.Length == 1 && draftState.Wallet.Essence == 100 && draftState.Wallet.Eggs == 1,
+        "Initial draft costs nothing and creates no pet");
+    Check(petService.BeginHatch().HatchDraft?.Id == draftId, "Repeated begin resumes same draft");
+    Throws<ArgumentException>(() => petService.AdvanceName(draftId,"  "),"Blank hatch name rejected");
+    Throws<ArgumentException>(() => petService.AdvanceName(draftId,"a\u0001b"),"Control character rejected");
+    Throws<ArgumentException>(() => PetService.ValidateName(string.Concat(Enumerable.Repeat("😀",21))),"21 Unicode code points rejected");
+    Check(PetService.ValidateName(string.Concat(Enumerable.Repeat("😀",20))).Length == 40,"20 non-BMP code points accepted");
+    petService.SaveDraftName(draftId, "Mallow");
+    var reopenPetStore = new ProfileStore(petPath);
+    var reopenPet = new PetService(reopenPetStore, petClock);
+    Check(reopenPetStore.LoadOrCreate(now).HatchDraft?.Name == "Mallow", "Draft text persists after restart");
+    var named = reopenPet.AdvanceName(draftId, " Mallow ");
+    Check(named.HatchDraft?.Name == "Mallow" && named.HatchDraft.Step == HatchStep.Appearance, "Name trims and advances");
+    Check(PetLooks.Available(named).Select(x=>x.Key).SequenceEqual(new[]{"classic_cat","headphones_cat","winter_cat","mint_star"}),
+        "Exactly free looks and recognized owned looks are available");
+    Throws<ArgumentException>(() => reopenPet.ChooseLook(draftId,"cloud_wings"),"Locked look rejected");
+    Throws<ArgumentException>(() => reopenPet.ChooseLook(draftId,"original"),"Original placeholder not selectable");
+    reopenPet.ChooseLook(draftId,"mint_star");
+    var preview = reopenPet.AdvanceAppearance(draftId);
+    Check(preview.HatchDraft?.Step == HatchStep.Preview && preview.Wallet.Essence == 100 && preview.Pets.Length == 1,
+        "Preview persists with no currency deduction");
+    Check(reopenPet.Back(draftId).HatchDraft?.Step == HatchStep.Appearance &&
+        reopenPet.Back(draftId).HatchDraft?.Step == HatchStep.Name, "Back navigation preserves draft");
+    petService.AdvanceName(draftId,"Mallow");
+    Check(petService.AdvanceAppearance(draftId).HatchDraft?.LookKey == "mint_star","Appearance survives back to name");
+    Throws<InvalidOperationException>(() => new FocusSessionService(petStore,petClock,_=>0).Start(5),
+        "Focus cannot start during active hatch customization");
+    petStore.Update(p=>p with { Wallet = p.Wallet with { Essence = 99 }});
+    var unfunded = reopenPet.Confirm(draftId);
+    Check(unfunded.Pet == null && unfunded.Profile.HatchDraft?.Id == draftId && unfunded.Profile.Wallet.Eggs == 1,
+        "Confirmation rechecks balance, keeps draft on insufficient funds");
+    petStore.Update(p=>p with { Wallet = p.Wallet with { Essence = 100 }});
+    var hatches = new HatchResult[2];
+    Parallel.Invoke(() => hatches[0] = reopenPet.Confirm(draftId), () => hatches[1] = petService.Confirm(draftId));
+    var hatched = hatches[0].Pet!;
+    var afterHatch = petStore.LoadOrCreate(now);
+    Check(hatches[1].Pet?.Id == hatched.Id && afterHatch.Pets.Length == 2 && afterHatch.Wallet == new Wallet(17,0,0),
+        "Concurrent final confirms charge exactly 1 egg and 100 essence once");
+    Check(hatched.Name == "Mallow" && hatched.Species == "Pet" && hatched.Rarity == "Common" &&
+        hatched.LookKey == "mint_star" && hatched.Mood == 100 && hatched.Energy == 100 && hatched.Level == 1 &&
+        afterHatch.SelectedPetId == starter, "Hatched pet gets fixed base look and does not replace selected companion");
+    Check(afterHatch.HatchDraft == null && afterHatch.LastHatchedPetId == hatched.Id,"Success persisted separately for acknowledgement");
+    Check(reopenPet.AcknowledgeHatch(hatched.Id).LastHatchedPetId == null, "Success acknowledgement durable");
+    Check(reopenPet.Confirm(draftId).Pet?.Id == hatched.Id && petStore.LoadOrCreate(now).Wallet.Essence == 0,
+        "Duplicate confirmation after acknowledgement does not charge/create");
+    Throws<ArgumentException>(() => petService.Select(Guid.NewGuid()),"Invalid selection rejected");
+    Check(petStore.LoadOrCreate(now).SelectedPetId == starter, "Invalid selection leaves existing companion");
+    Check(petService.Select(hatched.Id).SelectedPetId == hatched.Id, "Selected companion persisted");
+    var play = petService.Interact(hatched.Id, PetAction.Play);
+    Check(play.Result == InteractionResult.Updated && play.Profile.Pets.Single(x=>x.Id==hatched.Id).Energy == 95,
+        "Play consumes five energy and clamps mood");
+    Check(petService.Interact(hatched.Id, PetAction.Rest).Result == InteractionResult.Cooldown,
+        "Immediate rest rejected by cooldown");
+    petClock.Advance(TimeSpan.FromSeconds(10));
+    Check(reopenPet.Interact(hatched.Id,PetAction.Rest).Profile.Pets.Single(x=>x.Id==hatched.Id).Energy == 100,
+        "Rest after exact cooldown clamps to 100");
+    petStore.Update(p=>p with { Pets=p.Pets.Select(x=>x.Id==hatched.Id?x with {Mood=40,Energy=4,LastInteraction=null}:x).ToArray() });
+    Check(petService.Interact(hatched.Id,PetAction.Play).Result == InteractionResult.LowEnergy,
+        "Play below five energy rejected");
+    var petted = petService.Interact(hatched.Id,PetAction.Pet);
+    Check(petted.Result == InteractionResult.Updated && petted.Profile.Pets.Single(x=>x.Id==hatched.Id).Mood == 45
+        && petted.Profile.Wallet == new Wallet(17,0,0), "Pet raises mood by five with no currency/XP");
+    Check(petService.Interact(Guid.NewGuid(),PetAction.Play).Result == InteractionResult.NotFound, "Missing pet does not mutate collection");
+    var petFocus = new FocusSessionService(petStore,petClock,_=>0,TimeZoneInfo.Utc);
+    petFocus.Open(); var petRun = petFocus.Start(5, "Pet focus");
+    Check(petRun.Running?.Visual?.PetId == hatched.Id && petRun.Running.Visual.LookKey == "mint_star", "Session snapshots selected pet");
+    petClock.Advance(TimeSpan.FromMinutes(5));
+    var petPending = petFocus.Tick().Pending!;
+    var petClaim = petFocus.Claim(petPending.Id);
+    Check(petClaim.Profile.Pets.Single(x=>x.Id==hatched.Id).Experience==5 &&
+        petClaim.Profile.Pets.Single(x=>x.Id==starter).Experience==0,"Focus reward XP goes only to selected pet");
+    Console.WriteLine($"Stage 3: {count} checks passed.");
 }
 finally
 {

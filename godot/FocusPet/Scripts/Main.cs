@@ -20,7 +20,7 @@ public partial class Main : Control
     private bool _smoke, _ready;
     private TestClock? _testClock;
     private double _calendarRefreshElapsed;
-    private enum Screen { Home, Setup, Active, Finish, Claim }
+    private enum Screen { Home, Setup, Active, Finish, Claim, Companion }
     private Screen _screen;
     private Session? _finished;
     private string? _notice;
@@ -40,7 +40,9 @@ public partial class Main : Control
         }
         try
         {
-            _service = new FocusSessionService(new ProfileStore(path), _testClock,
+            var store = new ProfileStore(path);
+            _petService = new PetService(store, _testClock);
+            _service = new FocusSessionService(store, _testClock,
                 _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null);
             _view = _service.Open();
             _home = AddTab("Home");
@@ -50,6 +52,9 @@ public partial class Main : Control
             _settings = AddTab("Settings");
             _screen = _view.Running != null ? Screen.Active : _view.Pending != null ? Screen.Finish : Screen.Home;
             _finished = _view.Pending;
+            if (_screen == Screen.Home && _view.Profile.HatchDraft != null) _petScreen = PetScreen.Draft;
+            else if (_screen == Screen.Home && _view.Profile.LastHatchedPetId != null)
+            { _petScreen = PetScreen.Success; _tabs.CurrentTab = 1; }
             Render();
             _ready = true;
             GD.Print("FOCUSPET_STAGE1_READY");
@@ -57,6 +62,8 @@ public partial class Main : Control
             {
                 RunSmoke();
                 GD.Print("FOCUSPET_STAGE2_READY");
+                RunPetSmoke(store);
+                GD.Print("FOCUSPET_STAGE3_READY");
                 GetTree().Quit(0);
             }
         }
@@ -150,9 +157,13 @@ public partial class Main : Control
         var profile = _view.Profile;
         var pet = profile.Pets.Single(x => x.Id == profile.SelectedPetId);
         _summary.Text = $"{pet.Name}  ·  Level {pet.Level}\nCoins {profile.Wallet.Coins}  |  Essence {profile.Wallet.Essence}  |  Eggs {profile.Wallet.Eggs}";
-        bool locked = _screen is Screen.Active or Screen.Finish or Screen.Claim;
-        if (locked) _tabs.CurrentTab = 0;
-        for (int i = 1; i < _tabs.GetTabCount(); i++) _tabs.SetTabDisabled(i, locked);
+        bool focusLocked = _screen is Screen.Active or Screen.Finish or Screen.Claim;
+        bool hatchLocked = !focusLocked && (_view.Profile.HatchDraft != null || _petScreen == PetScreen.Success);
+        // First enable the destination, then switch; a previously disabled tab cannot receive focus.
+        if (focusLocked) { _tabs.SetTabDisabled(0, false); _tabs.CurrentTab = 0; }
+        else if (hatchLocked) { _tabs.SetTabDisabled(1, false); _tabs.CurrentTab = 1; }
+        for (int i = 0; i < _tabs.GetTabCount(); i++) _tabs.SetTabDisabled(i,
+            focusLocked && i != 0 || hatchLocked && i != 1);
         _timer = null; _progress = null; _todayLabel = null; _goalProgress = null;
         Clear(_home);
         switch (_screen)
@@ -162,8 +173,9 @@ public partial class Main : Control
             case Screen.Active: RenderActive(); break;
             case Screen.Finish: RenderFinish(); break;
             case Screen.Claim: RenderClaim(); break;
+            case Screen.Companion: RenderCompanions(); break;
         }
-        Clear(_collection); Say(_collection, $"Selected companion: {pet.Name}\nPet count: {profile.Pets.Length}");
+        RenderCollection();
         Clear(_shop); Say(_shop, "Shop is planned for Stage 4.");
         Clear(_settings); Say(_settings, $"Daily goal: {profile.Settings.DailyGoalMinutes} minutes");
         RenderHistory();
@@ -184,7 +196,8 @@ public partial class Main : Control
     {
         Say(_home, "Focus with your companion", 24);
         if (_notice != null) { Say(_home, _notice, 16); _notice = null; }
-        Say(_home, $"{pet.Name} · Level {pet.Level} · {pet.Experience} XP");
+        Action(_home, "ChooseCompanion", $"{pet.Name} · Level {pet.Level} · {pet.Experience} XP  (Choose companion)",
+            () => { _screen = Screen.Companion; Render(); });
         _todayLabel = Say(_home, "", 22, "Today");
         _goalProgress = new ProgressBar { Name = "Goal" }; _home.AddChild(_goalProgress);
         RefreshDaily();
