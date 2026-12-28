@@ -5,10 +5,26 @@ This is a staged rewrite of the Android FocusPet MVP, kept alongside the unchang
 ## Run
 
 - Godot 4.8 **stable .NET**, .NET 10 SDK (C# 14). Use the .NET editor, not the standard build.
-- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pets, hatching, shop, wardrobe, settings and vector placeholder presentation are functional; native platform integration and hands-on graphical acceptance remain.
+- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pets, hatching, shop, wardrobe, settings and vector placeholder presentation are functional; desktop export and lifecycle support are provided, while hands-on graphical acceptance and Android foreground-service integration remain.
 - `dotnet run --project godot/Tests/FocusPet.Tests.csproj` runs the package-free domain regression suite.
 - `dotnet build godot/FocusPet/FocusPet.csproj` compiles the engine project.
-- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE5_READY` and exit 0. Never test with the real profile path.
+- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE6_READY` and exit 0. Never test with the real profile path.
+
+### Desktop export
+
+Install the matching official **Godot 4.8 stable .NET export templates** in the editor (Editor → Manage Export Templates); .NET 10 SDK is necessary on the build machine, not necessarily on the target because the export bundles its runtime. The solution is one directory above the Godot project, configured using `dotnet/project/solution_directory`. The solution's Release configuration maps the Godot project to ExportRelease.
+
+From the repository root, create separate output directories and use the .NET Godot executable:
+
+```sh
+mkdir -p build/linux build/windows build/macos
+godot --headless --path godot/FocusPet --export-release Linux "$PWD/build/linux/FocusPet.x86_64"
+godot --headless --path godot/FocusPet --export-release Windows "$PWD/build/windows/FocusPet.exe"
+godot --headless --path godot/FocusPet --export-release macOS "$PWD/build/macos/FocusPet.zip"
+sh godot/Tests/restart-smoke.sh
+```
+
+Keep each native executable with its generated PCK and `data_FocusPet_*` runtime directory. macOS output is an unsigned Apple Silicon app bundle ZIP for development; it is not a notarized distributable. Do not publish any exported package without reviewing upstream licensing. The exported Linux smoke command is `./FocusPet.x86_64 --headless -- --smoke-test`; success requires the final stage marker, no errors, and exit 0.
 
 ## Architecture
 
@@ -17,7 +33,7 @@ This is a staged rewrite of the Android FocusPet MVP, kept alongside the unchang
 | `Core/` | Plain .NET records, versioned profile storage, implemented timer/reward/calendar; later pet/hatch and shop/interaction services. No Godot API. |
 | `FocusPet/Scenes/` | Native Godot Control scenes and reusable components. Nothing in scenes directly updates currency or XP. |
 | `FocusPet/Scripts/` | Presentation / composition root; later screen controllers and reusable navigators. |
-| Platform adapters (planned) | Clock, lifecycle and notification implementations. Keep OS-specific concerns outside Core. |
+| Platform adapters | C# desktop uptime source and Godot lifecycle notifications; native Android notification and service adapter deferred. |
 | `Tests/` | Deterministic C# verification executable; later real-scene and platform acceptance tests. |
 
 Single profile under `user://profile.json`: session history, active-session state, wallet, pet records, inventory, entitlements, purchase receipts, hatch draft, settings. Transactions read current state under a writer lease, validate, serialize to a same-directory temporary file, flush, and publish with rename. No silent reset on corrupt or unknown versions. Rewards/claims, shop purchases, and hatches must apply all state changes in a single transaction; do not reproduce Room + SharedPreferences split. File-system power-loss recovery and explicit migrations remain to be validated before release. Future schema changes must add tested migrations; old Android data is not automatically imported.
@@ -42,7 +58,7 @@ Source inventory: 33 Android Java classes plus 1 standalone data-model Java clas
 - Daily minutes use actual finished/cancelled minutes in the local calendar (including unclaimed); streak uses claimed session dates, today/yesterday continuity. Source lifetime minutes use claimed XP, not actual elapsed; preserve/test distinction, document it rather than silently rebalance.
 - Session snapshot captures companion art/accessory/background at start; original claim gives XP to then-selected companion. Keep original semantics or explicitly approve changes later.
 - Hatch name <=20 Unicode code points, no controls; no fee while editing, only final confirm. Starter is Toast, Fox, classic_cat. Level = 1 + XP/100. Pet +5 mood, Play +10 mood/-5 energy, Rest +10 energy; free interactions give no currency/XP.
-- Clock persistence: elapsed monotonic time while process is alive, recoverable UTC deadline/paused remaining persisted. Device time changes/reboot and OS background execution need explicit policy tests. Godot alone cannot guarantee Android foreground-service notification behavior; platform adapter/device verification is a separate gate.
+- Clock persistence: elapsed monotonic time while process is alive, recoverable UTC deadline/paused remaining persisted. Desktop live time uses an OS suspend-inclusive monotonic clock where available; on process restart, saved UTC deadline recovers the session. The fallback uses Godot pause/resume reconciliation. Device restart with a changed wall clock still depends on UTC; physical suspend and OS notification delivery require target-device acceptance. Godot alone cannot guarantee Android foreground-service notification behavior; platform adapter/device verification is a separate gate.
 
 ## Assets, licensing, and distribution
 
@@ -86,3 +102,12 @@ Stage 1 foundation completed on 2026-12-28:
 - Original code defect: MainActivity.showHome calls reset("Focus"), but refreshCalendarScreen checks "Focus Grove", so the day-rollover refresh can miss the home screen. Port checks calendar dates instead of screen-title strings; test confirms daily time resets at midnight and lifetime remains unchanged (original XP-based cumulative algorithm, as requested).
 - Verified in Linux Godot 4.8 stable Mono, .NET 10.0.404: 133/133 domain checks and 42/42 scene interactions including settings, reward particle binding, midnight refresh, visual component references, expression expiry, history snapshot and reset confirmation; Debug and ExportRelease compilation 0 warnings/errors. Headless final run exits 0 without leaked-resource errors. Actual rendered window could not be inspected: isolated Xorg dummy display could not establish listening sockets in the cloud environment. No visual parity/device acceptance claimed.
 - Next Stage 6: release export, real desktop display smoke where available, mobile lifecycle/native notification adapter and device verification, migration/power-loss scope. Actual use of upstream assets in a distribution requires confirmed rights. No user data changed by automated tests (disposable profiles only).
+
+### Stage 6 — desktop platform verification (2026-12-28)
+
+- All original economy, session, pity and pet algorithms remain unchanged, including the user-confirmed XP-based lifetime counter. Added explicit application pause/resume and quit/back checkpoint handling. A running session is not implicitly cancelled on exit; a manually paused session preserves its remaining time. A repeated resume does not reroll or grant rewards.
+- The desktop adapter selects sleep-inclusive monotonic OS uptime using Linux 64-bit `CLOCK_BOOTTIME`, Windows `GetTickCount64`, and macOS `mach_continuous_time` (C# P/Invoke only, no native plugin or extra binaries). The Linux clock selection was exercised in the exported executable. If the OS entry point cannot be initialized, the application uses the ordinary monotonic timestamp plus explicit lifecycle UTC recovery. The saved UTC deadline remains the cross-process/reboot fallback; a wall-clock change while the process is absent cannot be distinguished from real elapsed time. Physical sleep/hibernate has not been tested on hardware.
+- Added deterministic lifecycle regression and a six-invocation separate-process fixture (start → pause → resume → finish → claim → duplicate). Each fixture uses only a private disposable temporary profile, and the final two invocations reject unexpected reward RNG calls. All source schema/version/reset checks continue to preserve corrupt or incompatible save bytes. Power-loss filesystem durability and an Android-to-Godot data migration are not verified or promised.
+- Corrected an export packaging defect: Godot expected the solution at the project root when it actually lived in the parent directory, and the solution's Release mapping compiled the app as Debug. Configured the correct solution path and mapped Release to ExportRelease. Added Linux x86_64, Windows x86_64 and macOS arm64 presets plus stable Godot resource IDs. The exported Release smoke checks the absence of debug resource-grant controls.
+- Verification: Godot 4.8 stable Mono (6b1d9928d), .NET SDK 10.0.404; 141 domain checks, six separate-process steps, Debug and Release builds without warnings/errors, 46 programmatic scene checks. Linux Release executable, Windows Release executable and macOS Apple Silicon app ZIP generated; the actual Linux standalone exported app passed all 46 headless scene checks with exit 0. Windows and macOS bundles were cross-exported and inspected, not run on their target devices; macOS unsigned and not notarized. No physical graphical window acceptance or actual sleep/hibernate test. This is not a mobile release.
+- Native Android lock-screen notification / foreground-service behavior, Android export and real-device testing remain a platform decision pending the user's preference. Do not replace the original business rules or introduce mobile-native code before that decision. Desktop UI is a working procedural-art prototype; the original visual assets have not been licensed for distribution. Nothing has been published to an app store.

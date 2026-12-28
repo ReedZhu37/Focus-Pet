@@ -18,15 +18,18 @@ public sealed class FocusSessionService
     private readonly TimeProvider _clock;
     private readonly Func<int, int> _random;
     private readonly TimeZoneInfo _zone;
+    private readonly bool _monotonicIncludesSleep;
     private ActiveSession? _anchor;
     private long _anchorRemaining, _anchorTimestamp;
+    private bool _backgrounded;
     public FocusSessionService(ProfileStore store, TimeProvider? clock = null, Func<int, int>? random = null,
-        TimeZoneInfo? zone = null)
+        TimeZoneInfo? zone = null, bool monotonicIncludesSleep = false)
     {
         _store = store;
         _clock = clock ?? TimeProvider.System;
         _random = random ?? Random.Shared.Next;
         _zone = zone ?? TimeZoneInfo.Local;
+        _monotonicIncludesSleep = monotonicIncludesSleep;
     }
 
     public FocusView Open()
@@ -68,6 +71,52 @@ public sealed class FocusSessionService
     }
 
     public FocusView Tick() => Change(FinalizeIfExpired);
+
+    /// <summary>Publish the live monotonic remaining duration as a fresh UTC deadline before leaving
+    /// the foreground. A user-paused focus stays paused. Repeated lifecycle notifications are safe.</summary>
+    public FocusView CheckpointForExit()
+    {
+        if (_backgrounded) return ResumeFromBackground();
+        return Change(p =>
+        {
+            if (p.ActiveSession is not { Paused: false } active) return p;
+            long remaining = Remaining(active);
+            if (remaining == 0) return Finish(p, active, 0, early: false);
+            return p with { ActiveSession = active with
+                { DeadlineUtc = _clock.GetUtcNow().AddMilliseconds(remaining) } };
+        });
+    }
+
+    public FocusView EnterBackground()
+    {
+        if (_backgrounded)
+        {
+            var p = _store.LoadOrCreate(_clock.GetUtcNow());
+            var a = p.ActiveSession;
+            long remaining = _monotonicIncludesSleep ? Remaining(a) : a is null ? 0 : a.Paused ? a.PausedRemainingMilliseconds
+                : Math.Clamp((long)(a.DeadlineUtc!.Value - _clock.GetUtcNow()).TotalMilliseconds,
+                    0L, a.DurationMilliseconds);
+            return new FocusView(p, remaining);
+        }
+        var view = CheckpointForExit();
+        _backgrounded = true;
+        return view;
+    }
+
+    /// <summary>The process may have been suspended while the monotonic clock stood still.
+    /// On clocks that exclude sleep, re-anchor once to the persisted UTC deadline (restart policy).
+    /// Suspend-inclusive clocks can retain their monotonic anchor even across wall-clock corrections.
+    /// This is deliberately not done on ordinary frame ticks (live wall-clock changes are ignored).</summary>
+    public FocusView ResumeFromBackground()
+    {
+        if (_backgrounded)
+        {
+            if (!_monotonicIncludesSleep) _anchor = null;
+            _backgrounded = false;
+            if (_monotonicIncludesSleep) return CheckpointForExit();
+        }
+        return Tick();
+    }
 
     public FocusView Pause() => Change(p =>
     {

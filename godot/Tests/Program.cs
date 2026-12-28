@@ -1,6 +1,12 @@
 using FocusPet.Core;
 using System.Text.Json;
 
+if (args is ["--restart-fixture", var step, var fixtureDirectory])
+{
+    RestartFixture.Run(step, fixtureDirectory);
+    return;
+}
+
 var dir = Path.Combine(Path.GetTempPath(), "focuspet-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(dir);
 var path = Path.Combine(dir, "profile.json");
@@ -291,7 +297,43 @@ try
     Check(pr.Count==31&&pr.Count(x=>x.Kind==ParticleKind.Coin)==24&&pr.Count(x=>x.Kind==ParticleKind.Essence)==5&&
         pr.Single(x=>x.Kind==ParticleKind.XP).Intensity==1f&&pr.Count(x=>x.Kind==ParticleKind.Egg)==1,"Reward particles respect count, cap and intensity");
     Check(RewardParticlePlan.Create(new Reward()).Count==0&&Math.Abs(RewardParticlePlan.Create(new Reward(120)).Single().Intensity-.8f)<.0001f,"No empty-reward particles and XP intensity curve");
-    Console.WriteLine($"Stage 5: {count} checks passed.");
+    var lifecycleClock = new FakeClock(now);
+    var lifecycle = Make("lifecycle", lifecycleClock);
+    lifecycle.Open(); lifecycle.Start(5);
+    lifecycleClock.Advance(TimeSpan.FromMinutes(2));
+    lifecycleClock.MoveWall(TimeSpan.FromHours(1));
+    var checkpoint = lifecycle.EnterBackground();
+    Check(checkpoint.RemainingMilliseconds == 180_000 &&
+        checkpoint.Profile.ActiveSession!.DeadlineUtc == lifecycleClock.GetUtcNow().AddMinutes(3),
+        "Lifecycle checkpoint rebases from monotonic live time, even after wall change");
+    lifecycleClock.MoveWall(TimeSpan.FromMinutes(1));
+    Check(lifecycle.EnterBackground().RemainingMilliseconds == 120_000,"Repeated pause does not extend deadline");
+    lifecycleClock.MoveWall(TimeSpan.FromMinutes(2));
+    var sleepFinish=lifecycle.ResumeFromBackground();
+    Check(sleepFinish.Pending?.Reward.Xp==5 && sleepFinish.Running==null,"Sleep expiry uses saved UTC even when monotonic clock stopped");
+    var samePending=lifecycle.ResumeFromBackground();
+    Check(samePending.Pending?.Id==sleepFinish.Pending?.Id&&samePending.Pending?.Reward==sleepFinish.Pending?.Reward,"Duplicate resume cannot reroll");
+    lifecycle.Claim(sleepFinish.Pending!.Id);
+    lifecycle.Start(5); lifecycleClock.Advance(TimeSpan.FromMinutes(1)); lifecycle.Pause();
+    lifecycle.EnterBackground(); lifecycleClock.MoveWall(TimeSpan.FromHours(3));
+    Check(lifecycle.ResumeFromBackground().RemainingMilliseconds==240_000,"User pause survives sleep");
+    lifecycle.Resume(); lifecycleClock.Advance(TimeSpan.FromMinutes(1)); lifecycleClock.MoveWall(TimeSpan.FromHours(-1));
+    var exit=lifecycle.CheckpointForExit();
+    var later=new FocusSessionService(new ProfileStore(Path.Combine(dir,"lifecycle.json")),lifecycleClock,_=>0,TimeZoneInfo.Utc);
+    Check(later.Open().RemainingMilliseconds==180_000&&exit.RemainingMilliseconds==180_000,"Graceful exit preserves countdown through wall correction");
+    var desktopClock = new FakeClock(now);
+    var desktopService = new FocusSessionService(new ProfileStore(Path.Combine(dir,"desktop-boot-clock.json")),
+        desktopClock,_=>0,TimeZoneInfo.Utc,monotonicIncludesSleep:true);
+    desktopService.Open();desktopService.Start(5);
+    desktopClock.Advance(TimeSpan.FromMinutes(1));
+    desktopService.EnterBackground();
+    desktopClock.Advance(TimeSpan.FromMinutes(1));desktopClock.MoveWall(TimeSpan.FromHours(4));
+    var desktopResumed=desktopService.ResumeFromBackground();
+    Check(desktopResumed.RemainingMilliseconds==180_000&&desktopResumed.Profile.ActiveSession!.DeadlineUtc==desktopClock.GetUtcNow().AddMinutes(3),
+        "Suspend-inclusive monotonic clock ignores wall correction on resume");
+    desktopClock.Advance(TimeSpan.FromMinutes(3));
+    Check(desktopService.Tick().Pending?.Reward.Xp==5,"Suspend-inclusive clock completes even without resume event");
+    Console.WriteLine($"Stage 6: {count} checks passed.");
 }
 finally
 {

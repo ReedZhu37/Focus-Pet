@@ -17,7 +17,7 @@ public partial class Main : Control
     private Label? _timer;
     private ProgressBar? _progress;
     private string? _smokeDir;
-    private bool _smoke, _ready;
+    private bool _smoke, _ready, _backgrounded;
     private TestClock? _testClock;
     private double _calendarRefreshElapsed;
     private DateOnly _calendarDay;
@@ -33,6 +33,8 @@ public partial class Main : Control
     {
         using(var theme=CreateFocusTheme()) Theme=theme;
         RenderingServer.SetDefaultClearColor(new Color("#FFFDF0"));
+        GetTree().AutoAcceptQuit = false;
+        GetTree().QuitOnGoBack = false;
         _summary = GetNode<Label>("%Summary");
         _tabs = GetNode<TabContainer>("%Tabs");
         _smoke = Array.IndexOf(OS.GetCmdlineUserArgs(), "--smoke-test") >= 0;
@@ -49,8 +51,11 @@ public partial class Main : Control
             _petService = new PetService(store, _testClock);
             _shopService = new ShopService(store, _testClock);
             _settingsService = new SettingsService(store, _testClock);
-            _service = new FocusSessionService(store, _testClock,
-                _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null);
+            var platformClock = DesktopClock.Create();
+            GD.Print($"Focus clock: {platformClock.Source}");
+            _service = new FocusSessionService(store, (TimeProvider?)_testClock ?? platformClock.Provider,
+                _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null,
+                !_smoke && platformClock.IncludesSleep);
             _view = _service.Open();
             _home = AddTab("Home");
             _collection = AddTab("Collection");
@@ -76,6 +81,8 @@ public partial class Main : Control
                 RunVisualSmoke();
                 RunSettingsSmoke();
                 GD.Print("FOCUSPET_STAGE5_READY");
+                RunLifecycleSmoke();
+                GD.Print("FOCUSPET_STAGE6_READY");
                 QuitSmokeAfterFrames();
             }
         }
@@ -95,9 +102,72 @@ public partial class Main : Control
         if (_smokeDir != null && Directory.Exists(_smokeDir)) Directory.Delete(_smokeDir, recursive: true);
     }
 
+    public override void _Notification(int what)
+    {
+        if (!_ready)
+        {
+            if ((what == NotificationWMCloseRequest || what == NotificationWMGoBackRequest) && IsInsideTree())
+                GetTree().Quit();
+            return;
+        }
+        if (what == NotificationApplicationPaused) Run(OnBackground);
+        else if (what == NotificationApplicationResumed) Run(OnForeground);
+        else if (what == NotificationWMCloseRequest || what == NotificationWMGoBackRequest)
+            Run(() => { _service.CheckpointForExit(); GetTree().Quit(); });
+    }
+
+    private void OnBackground()
+    {
+        if (_backgrounded) return;
+        var previousId = _view.Running?.Id;
+        _view = _service.EnterBackground();
+        _backgrounded = true;
+        if (previousId is { } id && _view.Running == null) Ended(_view, id);
+    }
+
+    private void OnForeground()
+    {
+        if (!_backgrounded) return;
+        var previousId = _view.Running?.Id;
+        _view = _service.ResumeFromBackground();
+        _backgrounded = false;
+        if (previousId is { } id && _view.Running == null) Ended(_view, id);
+        else if (_screen == Screen.Active) UpdateClock(_view.RemainingMilliseconds);
+        else AdvanceUi(15);
+    }
+
+    private void RunLifecycleSmoke()
+    {
+        void Check(bool condition, string message)
+        { if (!condition) throw new Exception("Lifecycle UI: " + message); GD.Print("PASS UI: " + message); }
+        void Press(string name) => (_home.FindChild(name,true,false) as Button
+            ?? throw new Exception("Missing UI node " + name)).EmitSignal(Button.SignalName.Pressed);
+        // Stage 5 reset left a fresh profile. Explicitly move to Home before starting.
+        _tabs.CurrentTab=0;
+        Press("StartFocus");
+        (_home.FindChild("Duration",true,false) as LineEdit)!.Text="5";
+        Press("Begin");
+        _testClock!.Advance(TimeSpan.FromMinutes(1));
+        Notification((int)NotificationApplicationPaused);
+        Notification((int)NotificationApplicationPaused);
+        _testClock.MoveWall(TimeSpan.FromMinutes(4)); // Simulate sleep without monotonic ticks.
+        Notification((int)NotificationApplicationResumed);
+        Check(_screen==Screen.Finish && _view.Pending?.Reward.Xp==5,"background expiry with stopped monotonic clock");
+        var pending=_view.Pending!.Reward;
+        Notification((int)NotificationApplicationResumed);
+        Check(_view.Pending?.Reward==pending,"repeated application resume preserves pending reward");
+        Press("Continue");Press("Claim");
+        Check(_view.Profile.Wallet.Experience==5,"background completion claim once");
+        Press("StartFocus");Press("Begin");Press("PauseResume");
+        Notification((int)NotificationApplicationPaused);
+        _testClock.MoveWall(TimeSpan.FromHours(2));
+        Notification((int)NotificationApplicationResumed);
+        Check(_view.Profile.ActiveSession?.Paused==true&&_view.RemainingMilliseconds==25*60_000,"explicit pause survives lifecycle");
+    }
+
     public override void _Process(double delta)
     {
-        if (!_ready || _smoke) return;
+        if (!_ready || _smoke || _backgrounded) return;
         AdvanceUi(delta);
     }
 
@@ -406,5 +476,6 @@ public partial class Main : Control
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _ticks;
         public void Advance(TimeSpan amount) { _now += amount; _ticks += amount.Ticks; }
+        public void MoveWall(TimeSpan amount) => _now += amount;
     }
 }

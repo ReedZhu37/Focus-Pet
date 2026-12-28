@@ -79,6 +79,8 @@ public partial class Main
             Check(_view.Profile.Wallet.Coins==before.Coins+10&&_view.Profile.Wallet.Eggs==before.Eggs+10,"debug resource preset");
         }
 #endif
+        if(!OS.IsDebugBuild()) Check(_settings.FindChild("DebugAdd",true,false)==null &&
+            _settings.FindChild("Debug10",true,false)==null,"release resource controls absent");
         var old=_view.Profile.SelectedPetId;
         Press("Reset");Check(_view.Profile.SelectedPetId==old&&_view.Profile.Sessions.Length>0,"reset not applied before confirmation");
         _resetDialog!.EmitSignal(ConfirmationDialog.SignalName.Canceled);Check(_view.Profile.SelectedPetId==old,"cancel reset keeps progress");
