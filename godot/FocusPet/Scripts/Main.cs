@@ -2,50 +2,362 @@ using Godot;
 using FocusPet.Core;
 using System;
 using System.IO;
+using System.Linq;
 
 namespace FocusPet.Presentation;
 
+/// <summary>Composition and navigation for the port. All session/economy mutations go through Core.</summary>
 public partial class Main : Control
 {
+    private FocusSessionService _service = null!;
+    private FocusView _view = null!;
+    private TabContainer _tabs = null!;
+    private Label _summary = null!;
+    private VBoxContainer _home = null!, _collection = null!, _shop = null!, _stats = null!, _settings = null!;
+    private Label? _timer;
+    private ProgressBar? _progress;
+    private string? _smokeDir;
+    private bool _smoke, _ready;
+    private TestClock? _testClock;
+    private double _calendarRefreshElapsed;
+    private enum Screen { Home, Setup, Active, Finish, Claim }
+    private Screen _screen;
+    private Session? _finished;
+    private string? _notice;
+    private ConfirmationDialog? _dialog;
+
     public override void _Ready()
     {
-        var summary = GetNode<Label>("%Summary");
-        var tabs = GetNode<TabContainer>("%Tabs");
-        var smoke = Array.IndexOf(OS.GetCmdlineUserArgs(), "--smoke-test") >= 0;
-        var testDir = smoke ? Path.Combine(Path.GetTempPath(), "focuspet-smoke-" + Guid.NewGuid().ToString("N")) : null;
+        _summary = GetNode<Label>("%Summary");
+        _tabs = GetNode<TabContainer>("%Tabs");
+        _smoke = Array.IndexOf(OS.GetCmdlineUserArgs(), "--smoke-test") >= 0;
+        var path = ProjectSettings.GlobalizePath("user://profile.json");
+        if (_smoke)
+        {
+            _smokeDir = Path.Combine(Path.GetTempPath(), "focuspet-smoke-" + Guid.NewGuid().ToString("N"));
+            path = Path.Combine(_smokeDir, "profile.json");
+            _testClock = new TestClock();
+        }
         try
         {
-            var path = smoke ? Path.Combine(testDir!, "profile.json") : ProjectSettings.GlobalizePath("user://profile.json");
-            var profile = new ProfileStore(path).LoadOrCreate(DateTimeOffset.UtcNow);
-            var companion = Array.Find(profile.Pets, pet => pet.Id == profile.SelectedPetId)!;
-            summary.Text = $"{companion.Name}  ·  Level {companion.Level}\nCoins {profile.Wallet.Coins}  |  Essence {profile.Wallet.Essence}  |  Eggs {profile.Wallet.Eggs}";
-            AddTab(tabs, "Home", "Foundation ready. Focus timer arrives in Stage 2.");
-            AddTab(tabs, "Collection", $"Selected companion: {companion.Name}\nPet count: {profile.Pets.Length}");
-            AddTab(tabs, "Shop", "Catalog and purchases arrive in a later stage.");
-            AddTab(tabs, "Statistics", $"Saved sessions: {profile.Sessions.Length}");
-            AddTab(tabs, "Settings", $"Daily goal: {profile.Settings.DailyGoalMinutes} minutes");
+            _service = new FocusSessionService(new ProfileStore(path), _testClock,
+                _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null);
+            _view = _service.Open();
+            _home = AddTab("Home");
+            _collection = AddTab("Collection");
+            _shop = AddTab("Shop");
+            _stats = AddTab("Statistics");
+            _settings = AddTab("Settings");
+            _screen = _view.Running != null ? Screen.Active : _view.Pending != null ? Screen.Finish : Screen.Home;
+            _finished = _view.Pending;
+            Render();
+            _ready = true;
             GD.Print("FOCUSPET_STAGE1_READY");
+            if (_smoke)
+            {
+                RunSmoke();
+                GD.Print("FOCUSPET_STAGE2_READY");
+                GetTree().Quit(0);
+            }
         }
-        catch (Exception exception)
-        {
-            summary.Text = "Profile could not be loaded. Existing data was not reset.";
-            GD.PushError(exception.ToString());
-            if (smoke) GetTree().Quit(1);
-            return;
-        }
-        finally
-        {
-            if (testDir is not null && Directory.Exists(testDir)) Directory.Delete(testDir, recursive: true);
-        }
-        if (smoke) GetTree().Quit(0);
+        catch (Exception exception) { ShowFailure(exception); }
     }
 
-    private static void AddTab(TabContainer tabs, string name, string placeholder)
+    public override void _ExitTree()
     {
-        var panel = new MarginContainer { Name = name };
-        panel.AddThemeConstantOverride("margin_left", 16);
-        panel.AddThemeConstantOverride("margin_top", 20);
-        panel.AddChild(new Label { Text = placeholder, AutowrapMode = TextServer.AutowrapMode.WordSmart });
-        tabs.AddChild(panel);
+        if (_smokeDir != null && Directory.Exists(_smokeDir)) Directory.Delete(_smokeDir, recursive: true);
+    }
+
+    public override void _Process(double delta)
+    {
+        if (!_ready || _smoke) return;
+        AdvanceUi(delta);
+    }
+
+    private void AdvanceUi(double delta)
+    {
+        if (_screen == Screen.Active && _view.Profile.ActiveSession is { } active)
+        {
+            var remaining = _service.Remaining(active);
+            if (remaining == 0 && !active.Paused) { Run(() => Ended(_service.Tick(), active.SessionId)); return; }
+            UpdateClock(remaining);
+        }
+        else if (_screen == Screen.Home && (_calendarRefreshElapsed += delta) >= 15)
+        {
+            _calendarRefreshElapsed = 0;
+            if (_todayLabel != null && _goalProgress != null) RefreshDaily();
+        }
+    }
+
+    private void UpdateClock(long remaining)
+    {
+        if (_timer == null || _progress == null || _view.Profile.ActiveSession == null) return;
+        long seconds = remaining / 1000;
+        _timer.Text = $"{seconds / 60:00}:{seconds % 60:00}";
+        _progress.Value = 100d * (1 - remaining / (double)_view.Profile.ActiveSession.DurationMilliseconds);
+    }
+
+    private VBoxContainer AddTab(string name)
+    {
+        var scroll = new ScrollContainer { Name = name, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var box = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        box.AddThemeConstantOverride("separation", 12);
+        scroll.AddChild(box);
+        _tabs.AddChild(scroll);
+        return box;
+    }
+
+    private static void Clear(Node parent)
+    {
+        foreach (Node child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); }
+    }
+
+    private static Label Say(VBoxContainer target, string text, int size = 18, string? name = null)
+    {
+        var label = new Label { Text = text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        if (name != null) label.Name = name;
+        label.AddThemeFontSizeOverride("font_size", size);
+        target.AddChild(label);
+        return label;
+    }
+
+    private Button Action(Container parent, string name, string text, Action action)
+    {
+        var b = new Button { Name = name, Text = text, CustomMinimumSize = new Vector2(0, 44),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        b.Pressed += () => Run(action);
+        parent.AddChild(b);
+        return b;
+    }
+
+    private void Run(Action action)
+    {
+        try { action(); }
+        catch (Exception e) { if (_smoke) throw; ShowFailure(e); }
+    }
+
+    private void ShowFailure(Exception e)
+    {
+        _summary.Text = "Unable to complete the operation. Existing save was not reset.";
+        GD.PushError(e.ToString());
+        _ready = false;
+        if (_smoke) GetTree().Quit(1);
+        else _tabs.Hide();
+    }
+
+    private void Render()
+    {
+        var profile = _view.Profile;
+        var pet = profile.Pets.Single(x => x.Id == profile.SelectedPetId);
+        _summary.Text = $"{pet.Name}  ·  Level {pet.Level}\nCoins {profile.Wallet.Coins}  |  Essence {profile.Wallet.Essence}  |  Eggs {profile.Wallet.Eggs}";
+        bool locked = _screen is Screen.Active or Screen.Finish or Screen.Claim;
+        if (locked) _tabs.CurrentTab = 0;
+        for (int i = 1; i < _tabs.GetTabCount(); i++) _tabs.SetTabDisabled(i, locked);
+        _timer = null; _progress = null; _todayLabel = null; _goalProgress = null;
+        Clear(_home);
+        switch (_screen)
+        {
+            case Screen.Home: RenderHome(pet); break;
+            case Screen.Setup: RenderSetup(); break;
+            case Screen.Active: RenderActive(); break;
+            case Screen.Finish: RenderFinish(); break;
+            case Screen.Claim: RenderClaim(); break;
+        }
+        Clear(_collection); Say(_collection, $"Selected companion: {pet.Name}\nPet count: {profile.Pets.Length}");
+        Clear(_shop); Say(_shop, "Shop is planned for Stage 4.");
+        Clear(_settings); Say(_settings, $"Daily goal: {profile.Settings.DailyGoalMinutes} minutes");
+        RenderHistory();
+    }
+
+    private Label? _todayLabel;
+    private ProgressBar? _goalProgress;
+    private void RefreshDaily()
+    {
+        var daily = _service.Summarize(_view.Profile);
+        int goal = _view.Profile.Settings.DailyGoalMinutes;
+        _todayLabel!.Text = $"{daily.TodayMinutes} / {goal} min focused today";
+        _goalProgress!.MaxValue = goal;
+        _goalProgress.Value = Math.Min(daily.TodayMinutes, goal);
+    }
+
+    private void RenderHome(Pet pet)
+    {
+        Say(_home, "Focus with your companion", 24);
+        if (_notice != null) { Say(_home, _notice, 16); _notice = null; }
+        Say(_home, $"{pet.Name} · Level {pet.Level} · {pet.Experience} XP");
+        _todayLabel = Say(_home, "", 22, "Today");
+        _goalProgress = new ProgressBar { Name = "Goal" }; _home.AddChild(_goalProgress);
+        RefreshDaily();
+        Action(_home, "StartFocus", "Start focus", () => { _screen = Screen.Setup; Render(); });
+        Say(_home, "Recent sessions", 22);
+        var recent = _view.Profile.Sessions.Where(s => s.Status != SessionStatus.Running).OrderByDescending(s => s.StartedAt).Take(3).ToArray();
+        if (recent.Length == 0) Say(_home, "No sessions yet.");
+        foreach (var s in recent) HistoryRow(_home, s);
+        Action(_home, "MoreHistory", "More...", () => { RenderHistory(); _tabs.CurrentTab = 3; });
+    }
+
+    private void RenderSetup()
+    {
+        Action(_home, "Back", "Back", () => { _screen = Screen.Home; Render(); });
+        Say(_home, "Focus setup", 24);
+        Say(_home, "What are you focusing on? (optional)");
+        var label = new LineEdit { Name = "SessionLabel", PlaceholderText = "e.g. homework", MaxLength = 60 };
+        _home.AddChild(label);
+        Say(_home, "Duration (5–240 minutes)");
+        var duration = new LineEdit { Name = "Duration", Text = "25", MaxLength = 3, VirtualKeyboardType = LineEdit.VirtualKeyboardTypeEnum.Number };
+        _home.AddChild(duration);
+        var presets = new HBoxContainer { Name = "Presets" }; _home.AddChild(presets);
+        foreach (int value in new[] { 15, 25, 45, 60 }) Action(presets, "Preset" + value, $"{value}m", () => duration.Text = value.ToString());
+        var validation = Say(_home, "", 16, "Validation");
+        Action(_home, "Begin", "Begin session", () =>
+        {
+            if (!int.TryParse(duration.Text, out var minutes) || minutes is < 5 or > 240)
+            { validation.Text = "Choose a whole number from 5 to 240."; return; }
+            if (label.Text.Trim().Length > 60) { validation.Text = "Label must be at most 60 characters."; return; }
+            _view = _service.Start(minutes, label.Text);
+            _screen = Screen.Active; Render();
+        });
+    }
+
+    private void RenderActive()
+    {
+        var running = _view.Running!;
+        var active = _view.Profile.ActiveSession!;
+        Say(_home, FocusSessionService.DisplayLabel(running.Label), 22);
+        _timer = Say(_home, "", 58, "Countdown");
+        _progress = new ProgressBar { Name = "Progress", ShowPercentage = false };
+        _home.AddChild(_progress);
+        UpdateClock(_view.RemainingMilliseconds);
+        Say(_home, $"{running.Visual?.Name ?? "Your pet"} is cheering you on.");
+        Action(_home, "PauseResume", active.Paused ? "Resume" : "Pause", () =>
+        {
+            _view = active.Paused ? _service.Resume() : _service.Pause();
+            if (_view.Running == null) Ended(_view, running.Id); else Render();
+        });
+        Action(_home, "End", "End session", () => ConfirmEnd(false));
+    }
+
+    private void ConfirmEnd(bool final)
+    {
+        if (_dialog != null) { RemoveChild(_dialog); _dialog.QueueFree(); }
+        var dialog = new ConfirmationDialog
+        {
+            Name = "EndDialog", Title = final ? "Really end early?" : "End focus session?",
+            DialogText = final ? "Sessions under 5 minutes earn no rewards. Focused minutes count toward the daily goal."
+                : "Under 5 minutes earns no rewards. From 5 minutes, early rewards are 30% (minimum 1 each), no Egg.",
+            OkButtonText = final ? "End anyway" : "Yes, end"
+        };
+        _dialog = dialog; AddChild(dialog);
+        dialog.Confirmed += () => Run(() =>
+        {
+            if (_screen != Screen.Active || _view.Profile.ActiveSession is not { } active) return;
+            long elapsed = active.DurationMilliseconds - _service.Remaining(active);
+            if (!final && elapsed < 300_000) { ConfirmEnd(true); return; }
+            Ended(_service.End(), active.SessionId);
+        });
+        dialog.PopupCentered(new Vector2I(400, 180));
+    }
+
+    private void Ended(FocusView view, Guid id)
+    {
+        if (_dialog != null) { RemoveChild(_dialog); _dialog.QueueFree(); _dialog = null; }
+        _view = view;
+        _finished = view.Profile.Sessions.First(s => s.Id == id);
+        _screen = _finished.Status == SessionStatus.Cancelled ? Screen.Home : Screen.Finish;
+        if (_finished.Status == SessionStatus.Cancelled) _notice = "Session ended before one minute. No reward was created.";
+        Render();
+    }
+
+    private void RenderFinish()
+    {
+        var session = _finished ?? _view.Pending ?? throw new InvalidOperationException("Missing finished session.");
+        Say(_home, "Session complete!", 26);
+        Say(_home, $"{FocusSessionService.DisplayLabel(session.Label)}\n{session.ActualMinutes} minutes focused.");
+        Say(_home, session.Status == SessionStatus.Unclaimed ? "Your rewards are ready to claim." : "No rewards earned.");
+        Action(_home, "Continue", session.Status == SessionStatus.Unclaimed ? "Continue to claim" : "Continue", () =>
+        {
+            _screen = session.Status == SessionStatus.Unclaimed ? Screen.Claim : Screen.Home; Render();
+        });
+    }
+
+    private void RenderClaim()
+    {
+        var session = _view.Pending ?? throw new InvalidOperationException("Missing pending reward.");
+        Say(_home, "Claim rewards", 26);
+        Rewards(_home, session.Reward);
+        Action(_home, "Claim", "Claim rewards", () =>
+        {
+            _view = _service.Claim(session.Id);
+            _finished = null; _screen = Screen.Home; Render();
+        });
+    }
+
+    private static void Rewards(VBoxContainer box, Reward r)
+    {
+        Say(box, $"XP +{r.Xp}  ·  Coins +{r.Coins}\nEssence +{r.Essence}  ·  Eggs +{(r.Egg ? 1 : 0)}");
+    }
+
+    private static string Status(Session s) => s.EndedEarly || s.Status == SessionStatus.Cancelled ? "Ended early"
+        : s.Status == SessionStatus.Unclaimed ? "Reward pending" : s.Status == SessionStatus.Running ? "In progress" : "Completed";
+    private void HistoryRow(VBoxContainer box, Session s) => Action(box, "History_" + s.Id.ToString("N"),
+        $"{FocusSessionService.Abbreviate(FocusSessionService.DisplayLabel(s.Label),20)}  ·  {s.ActualMinutes}m  ·  {Status(s)}",
+        () => { _tabs.CurrentTab = 3; RenderHistory(s); });
+
+    private void RenderHistory(Session? detail = null)
+    {
+        Clear(_stats);
+        if (detail != null)
+        {
+            Action(_stats, "BackHistory", "Back", () => RenderHistory());
+            Say(_stats, FocusSessionService.DisplayLabel(detail.Label), 24);
+            Say(_stats, $"{Status(detail)}\nStarted: {detail.StartedAt.ToLocalTime():g}\nEnded: {detail.EndedAt?.ToLocalTime():g}\nPlanned: {detail.PlannedMinutes}m\nActual: {detail.ActualMinutes}m");
+            Say(_stats, $"Companion: {detail.Visual?.Name ?? "—"}\nSaved look: {detail.Visual?.LookKey ?? "—"}\nBackground: {detail.Visual?.BackgroundKey ?? "plain"}");
+            Rewards(_stats, detail.Reward); return;
+        }
+        var summary = _service.Summarize(_view.Profile);
+        Say(_stats, "Focus statistics", 24);
+        Say(_stats, $"Lifetime: {summary.LifetimeMinutes}m · Claimed sessions: {summary.ClaimedSessions}\nStreak: {summary.Streak} days · Longest: {summary.LongestStreak} days");
+        foreach (var s in _view.Profile.Sessions.OrderByDescending(s => s.StartedAt)) HistoryRow(_stats, s);
+    }
+
+    // Exercises the real scene's buttons, text inputs, clock and state transitions using a disposable save.
+    private void RunSmoke()
+    {
+        T Find<T>(Node root, string name) where T : Node =>
+            root.FindChild(name, true, false) as T ?? throw new Exception("Missing UI node " + name);
+        void Press(string name) => Find<Button>(_home, name).EmitSignal(Button.SignalName.Pressed);
+        void Check(bool condition, string message) { if (!condition) throw new Exception("UI: " + message); GD.Print("PASS UI: " + message); }
+        Press("StartFocus");
+        var duration = Find<LineEdit>(_home, "Duration");
+        duration.Text = "3"; Press("Begin");
+        Check(_screen == Screen.Setup && Find<Label>(_home, "Validation").Text.Length > 0, "reject invalid time");
+        duration.Text = "5"; Find<LineEdit>(_home, "SessionLabel").Text = "UI smoke";
+        Press("Begin");
+        Check(_screen == Screen.Active && _tabs.IsTabDisabled(3), "start and lock navigation");
+        _testClock!.Advance(TimeSpan.FromMinutes(2)); Press("PauseResume");
+        _testClock.Advance(TimeSpan.FromHours(1)); Check(_view.Profile.ActiveSession!.Paused && _view.RemainingMilliseconds == 180_000, "pause");
+        Press("PauseResume"); _testClock.Advance(TimeSpan.FromMinutes(3)); AdvanceUi(0);
+        Check(_screen == Screen.Finish && _view.Pending?.Reward.Xp == 5, "natural finish");
+        Press("Continue"); Press("Claim"); Check(_screen == Screen.Home && _view.Profile.Wallet.Experience == 5, "claim once and return home");
+        Press("MoreHistory");
+        var id = _view.Profile.Sessions.Single().Id;
+        Find<Button>(_stats, "History_" + id.ToString("N")).EmitSignal(Button.SignalName.Pressed);
+        Check(Find<Button>(_stats, "BackHistory") != null, "history details");
+        _tabs.CurrentTab = 0; Press("StartFocus"); Press("Preset15"); Press("Begin");
+        _testClock.Advance(TimeSpan.FromMinutes(1)); Press("End");
+        _dialog!.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
+        _dialog!.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
+        Check(_screen == Screen.Finish && _finished?.Status == SessionStatus.NoReward, "early end double confirmation");
+        Press("Continue"); Check(_screen == Screen.Home && _view.Profile.Wallet.Experience == 5, "no reward below five");
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.Parse("2026-12-28T00:00:00Z");
+        private long _ticks;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan amount) { _now += amount; _ticks += amount.Ticks; }
     }
 }

@@ -35,8 +35,9 @@ public sealed class ProfileStore(string filePath)
         {
             using var lease = AcquireLease();
             // Read fresh state under the same lock: callers cannot overwrite a newer wallet with an old snapshot.
-            var next = transaction(Read()) ?? throw new InvalidOperationException("Transaction returned null.");
-            Write(next);
+            var current = Read();
+            var next = transaction(current) ?? throw new InvalidOperationException("Transaction returned null.");
+            if (!ReferenceEquals(current, next)) Write(next);
             return next;
         }
     }

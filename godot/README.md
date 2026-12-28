@@ -5,16 +5,16 @@ This is a staged rewrite of the Android FocusPet MVP, kept alongside the unchang
 ## Run
 
 - Godot 4.8 **stable .NET**, .NET 10 SDK (C# 14). Use the .NET editor, not the standard build.
-- Import `godot/FocusPet/project.godot` and run the main scene; the current phase is a shell, not a functional timer.
+- Import `godot/FocusPet/project.godot` and run the main scene; the focus lifecycle and reward claim are functional; pet/shop and final presentation are later stages.
 - `dotnet run --project godot/Tests/FocusPet.Tests.csproj` runs the package-free domain regression suite.
 - `dotnet build godot/FocusPet/FocusPet.csproj` compiles the engine project.
-- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE1_READY` and exit 0. Never test with the real profile path.
+- For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE2_READY` and exit 0. Never test with the real profile path.
 
 ## Architecture
 
 | Layer | Current / planned responsibility |
 |---|---|
-| `Core/` | Plain .NET records, versioned profile storage, later timer/reward/calendar, pet/hatch, shop/interaction services. No Godot API. |
+| `Core/` | Plain .NET records, versioned profile storage, implemented timer/reward/calendar; later pet/hatch and shop/interaction services. No Godot API. |
 | `FocusPet/Scenes/` | Native Godot Control scenes and reusable components. Nothing in scenes directly updates currency or XP. |
 | `FocusPet/Scripts/` | Presentation / composition root; later screen controllers and reusable navigators. |
 | Platform adapters (planned) | Clock, lifecycle and notification implementations. Keep OS-specific concerns outside Core. |
@@ -55,4 +55,12 @@ Stage 1 foundation completed on 2026-12-28:
 - Core smoke suite: 12/12 checks passed.
 - Godot C# build: 0 warnings, 0 errors.
 - Headless main scene: emitted `FOCUSPET_STAGE1_READY`, exit 0. A macOS sandbox CA-certificate lookup diagnostic appeared; it did not affect offline startup. No GUI or mobile runtime acceptance yet.
-- Stages 2–6 not started. Next: focus session state machine and deterministic reward rules before timer UI. Keep commits on `godot-port`, preserve upstream main, test each stage before reporting and record blockers honestly.
+- Stage 2 implemented after foundation (see checkpoint below).
+
+### Stage 2 (2026-12-28)
+- Implemented focus commands, monotonic live countdown with saved UTC deadline/paused remainder, single pending claim, snapshot of companion, reward calculation and calendar queries in Core.
+- Native Godot Home, setup, active, pause/resume, early-end confirmation, finish, claim, recent/full history and detail screens wired through the service. Graphical styling, artwork/animations, and native notification/background behavior are later milestones; only programmatic scene interaction is tested here.
+- Verified .NET SDK 10.0.404 / Godot 4.8 stable Mono Linux 6b1d9928d: 51/51 domain checks, C# build 0 warnings/errors, 8/8 programmatic UI checks and FOCUSPET_STAGE2_READY. No graphical window or physical mobile device test.
+- Domain regression includes exact 59/60/299/300-second early endings, natural five-minute, no duplicated start/claim or reroll, paused midnight and restart, restored running session, clock change, egg thresholds/pity and grapheme-aware labels.
+- Original issues identified: Room claim flag, SharedPreferences balance, and pet XP are separate writes (a crash can consume eligibility before granting rewards); fixed in the port by updating status, wallet and selected pet together in the profile transaction. The source also stores total focused minutes using claimed XP (early sessions are discounted to 30% and no-reward sessions omitted), unlike daily actual minutes. Port preserves that lifetime behavior until approval of a design change. Persisted Android elapsed-realtime deadline is tied to device uptime; port uses an in-process monotonic clock and saved UTC deadline for restart, OS clock/reboot behavior is still a platform test.
+- Next: Stage 3 companion selection, interactions and resumable hatch flow. Keep changes on `godot-port` and preserve upstream main.
