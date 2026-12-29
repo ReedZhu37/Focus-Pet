@@ -25,6 +25,7 @@ public partial class Main
             Adopt(_settingsService.SetDailyGoal(minutes));_settingsFeedback="Daily goal saved.";Render();
         });
         Say(_settings,"App Preferences",24);
+        AddReminderControls(_settings);
         Action(_settings,"Reset","Reset local progress",ConfirmReset);
 #if DEBUG
         if(OS.IsDebugBuild())

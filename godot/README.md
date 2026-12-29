@@ -1,11 +1,11 @@
 # FocusPet — Godot C# port
 
-This is a staged rewrite of the Android FocusPet MVP, kept alongside the unchanged Android source. The baseline is upstream `atproooo/Focus-Pet@1e3d4224a809a904b6a0331e98d8815c53c9aba9` (main). All application code in the Godot version is C#; no Java runtime, Android Views or Room dependency in the Godot core.
+This is a staged rewrite of the Android FocusPet MVP, kept alongside the unchanged Android source. The baseline is upstream `atproooo/Focus-Pet@1e3d4224a809a904b6a0331e98d8815c53c9aba9` (main). All game and business logic in the Godot version is C#; the Android-only notification bridge uses minimal Java platform calls, and the Godot core has no Java runtime, Android Views or Room dependency.
 
 ## Run
 
 - Godot 4.8 **stable .NET**, .NET 10 SDK (C# 14). Use the .NET editor, not the standard build.
-- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pets, hatching, shop, wardrobe, settings and vector placeholder presentation are functional; desktop and Android APK export and lifecycle support are provided, while hands-on graphical acceptance and Android notification integration remain.
+- Import `godot/FocusPet/project.godot` and run the main scene; focus lifecycle, rewards, pets, hatching, shop, wardrobe, settings and vector placeholder presentation are functional; desktop and Android APK export and lifecycle support are provided, while hands-on graphical acceptance and Android notification delivery on a physical device remain.
 - `dotnet run --project godot/Tests/FocusPet.Tests.csproj` runs the package-free domain regression suite.
 - `dotnet build godot/FocusPet/FocusPet.csproj` compiles the engine project.
 - For a headless boot smoke test (the flag uses and removes a disposable profile, not the real save) use `godot --headless --path godot/FocusPet -- --smoke-test`; expect `FOCUSPET_STAGE6_READY` and exit 0. Never test with the real profile path.
@@ -33,7 +33,7 @@ Keep each native executable with its generated PCK and `data_FocusPet_*` runtime
 | `Core/` | Plain .NET records, versioned profile storage, implemented timer/reward/calendar; later pet/hatch and shop/interaction services. No Godot API. |
 | `FocusPet/Scenes/` | Native Godot Control scenes and reusable components. Nothing in scenes directly updates currency or XP. |
 | `FocusPet/Scripts/` | Presentation / composition root; later screen controllers and reusable navigators. |
-| Platform adapters | C# desktop/Android uptime sources and Godot lifecycle notifications; Android background notification adapter deferred. |
+| Platform adapters | C# desktop/Android uptime sources and Godot lifecycle callbacks; Android-only notification delivery bridge, awaiting device validation. |
 | `Tests/` | Deterministic C# verification executable; later real-scene and platform acceptance tests. |
 
 Single profile under `user://profile.json`: session history, active-session state, wallet, pet records, inventory, entitlements, purchase receipts, hatch draft, settings. Transactions read current state under a writer lease, validate, serialize to a same-directory temporary file, flush, and publish with rename. No silent reset on corrupt or unknown versions. Rewards/claims, shop purchases, and hatches must apply all state changes in a single transaction; do not reproduce Room + SharedPreferences split. File-system power-loss recovery and explicit migrations remain to be validated before release. Future schema changes must add tested migrations; old Android data is not automatically imported.
@@ -124,3 +124,40 @@ Mobile is now the primary target. Android uses an arm64 APK preset (portrait, st
 - Device acceptance matrix (disposable profile): (1) launch and complete a five-minute focus; (2) background/lock while running and observe expiry, then foreground and claim once; (3) kill and reopen the process on the same boot after elapsed time; (4) reboot before/after expiry, preserving pause state and preventing old-boot deadline extension; (5) deny notifications and verify accurate recovery + one-time reward anyway; (6) allow notification permission, then verify actual delivery while locked, cancel on pause/early end, and no duplicate reward or stale reminders. Steps 5–6 require the future notification adapter; a forced stop can suppress OS delivery and must not be described as guaranteed.
 - Run `sh godot/Tests/verify-android-apk.sh "$ANDROID_SDK_ROOT/build-tools/36.1.0" build/FocusPet-debug.apk debug` after export. It checks the signature and archive, manifest, Mono runtime and managed assembly entries, and the debug-resource symbol (or its absence for `release`). This is a structural verification, not a launch test.
 - Stage 7 verification: 154 core checks, 6 separate-process steps, 46 headless Godot UI interactions (including lifecycle and exactly-once claim), Debug and Release solution builds with 0 warnings/errors. Both ARM64 QA APKs were exported, signed with a disposable development key, and passed the structural script. The ZIP alignment check (`zipalign -c -P 16 4`) passed for both; all 11 native libraries in the release test APK have a minimum ELF LOAD alignment of 16384 bytes. Real compatibility on a 16 KB Android device is not claimed. A final Godot shutdown diagnostic about the editor setting `export/android/shutdown_adb_on_exit` appears after the export reports completion, despite successful signature and structure checks.
+
+### Stage 8 — Android-only notification delivery adapter
+
+The Android QA preset now uses the official Godot Gradle export template. Core, rewards, save transactions, clock and countdown remain C#. `FocusReminderPlan` projects committed running state and a fresh remaining duration; pause, early end, reset, and completed sessions cannot schedule a completion reminder. The OS bridge is a small Java AAR called via Godot's built-in JavaClassWrapper. It uses Android's alarm and notification APIs, not a parallel focus service or business-data store.
+
+- The bridge schedules one explicit private `BroadcastReceiver` using elapsed-realtime wakeup time. The pending intent is immutable and one-shot. It records only session identifier, generation token, expected elapsed deadline and scheduling mode; stale generations, early deliveries and duplicate deliveries are rejected, cancellation invalidates the token before cancelling the alarm, and Android notification errors cannot block the C# timer. The bridge never reads or writes the profile, wallet, history, pets, or rewards.
+- When notifications are enabled, Android's system chronometer displays remaining time in a low-importance ongoing notification while the timer runs. A pause cancels the completion alarm and shows a fixed paused status; session end removes ongoing status. Delivery replaces it with a completion notification opening the app; claim is still performed only by the C# service. Android's chronometer is presentation, not the source of truth.
+- Android 13+ notification permission is requested only when the user taps the notification settings control. A separate user-triggered system setting allows precise reminders; if exact alarms are unavailable, the app explicitly reports best-effort timing and uses `setAndAllowWhileIdle`. No implicit grants, foreground-service exemption or battery-optimization bypass. An app can be stopped or alarms delayed by system restrictions; force-stop or reboot cancels OS alarms. On reopening the app, the C# clock recovers the session with the Stage 7 policy and re-synchronizes active reminders. There is no boot receiver or guaranteed post-reboot notification before reopening, and no requirement to grant notification permission for accurate timer/rewards.
+- Native token state and Android alarms cannot be atomically committed with the C# profile; abrupt termination in the tiny gap between a committed timer transition and notification synchronization may leave an OS reminder until reconciliation. A notification never grants rewards regardless of whether it is stale, delayed or absent. Real delivery, system permission dialogs and lockdown behavior require a target-device test.
+- See [Godot Android Gradle export](https://docs.godotengine.org/en/4.8/tutorials/export/android_gradle_build.html), [JavaClassWrapper](https://docs.godotengine.org/en/4.8/tutorials/platform/android/javaclasswrapper_and_androidruntimeplugin.html), [Android alarms](https://developer.android.com/develop/background-work/services/alarms), and [notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission).
+
+#### Build on a development computer
+
+Install Godot 4.8 stable .NET templates (including Android source), .NET 10, JDK 17, Android SDK platform 36, Build Tools 36.1.0 and 35.0.0 (the template library module defaults to 35), cmdline-tools, platform-tools, and NDK 29.0.14206865 as specified by the official template. Set the Godot Android SDK and Java SDK editor paths. Set `JAVA_HOME` and `ANDROID_SDK_ROOT` to the installed SDKs, then run:
+
+```sh
+# From the repository root. GODOT may point to your .NET Godot executable.
+export GODOT=godot
+sh godot/AndroidNotifications/export.sh debug "$PWD/build/FocusPet-QA-debug.apk"
+```
+
+The script compiles the dependency-free adapter against android.jar, runs the Java token checks, builds the local AAR in `FocusPet/addons` (ignored by Git) and exports from the matching Godot Gradle template. If generating a release QA build use `release` and a configured development signing key, never the production key. Do not commit generated AAR, APK, Android template or keystore. The QA app package is distinct from the original Android app.
+
+#### Android device acceptance (still required)
+
+Use the QA package alongside the original app, never the original app's save. Record device model/Android version and whether exact alarms were allowed. The test is not complete merely because the manifest/Dex checks pass.
+
+1. Install the QA APK and open it: verify the C# scene loads, initial save is created/reopened, text input/touch navigation and companion render correctly.
+2. Decline notification permission, run a five-minute session and lock the screen. On reopening after expiry, the same session must finish and allow exactly one claim; notification absence is expected.
+3. Enable notification permission through the app's explicit control. Verify an ongoing timer on the lock screen, then a completion notification without unlocking first. Repeat with exact access off and on; best-effort delivery may be late.
+4. Pause near the deadline, wait past the old deadline, verify no completion notification, then resume and check the new deadline. End another session early and ensure the cancelled alarm cannot surface later.
+5. Background and kill the process without force-stopping the package; reopen within the same boot and check remaining time and one claim after expiry. Separately reboot before/after the deadline and confirm C# UTC recovery on reopening. Android cancels alarms on reboot or force-stop; no notification-before-reopen promise in those cases.
+6. Verify notification tap returns to the app without creating another session or awarding resources. Claim once, restart, and confirm duplicate claim cannot reproduce the reward.
+
+Do not confuse the headless UI tests, native token model tests, or APK structural checks with completion of these device checks.
+
+Stage 8 verification, 2026-12-29: 163 C# core/projection checks, 13 dependency-free Java token-model checks, 6 independent process checks, and 46 headless Godot UI interactions passed. Debug and Release solutions compiled with 0 warnings and 0 errors. Official Godot Android Gradle export produced both signed ARM64 QA APKs (development key only); both contain the C# assemblies/runtime, merged notification permissions, private receiver and bridge Dex classes. Release excludes debug resource APIs. Both APK ZIP alignments pass `zipalign -c -P 16 4`; all 11 release native libraries meet 16 KB ELF LOAD alignment. The complete `AndroidNotifications/export.sh debug ...` workflow also successfully rebuilt and structurally verified another QA APK. Android runtime and lock-screen delivery have **not** been tested because there is no attached Android device or usable accelerated emulator. The final Godot editor shutdown diagnostic about `export/android/shutdown_adb_on_exit` does not affect the successful export/signature/structure verification.

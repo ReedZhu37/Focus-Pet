@@ -39,10 +39,25 @@ else
 fi
 # CLI binary-string metadata check: debug resource method must be present in debug, absent in release.
 symbols=$(unzip -p "$apk" assets/.godot/mono/publish/arm64/FocusPet.Core.dll | strings)
+printf '%s\n' "$symbols" | grep -Fx FocusReminderPlan
+unzip -p "$apk" assets/.godot/mono/publish/arm64/FocusPet.dll | strings | grep -Fx AndroidReminders
 if [ "$configuration" = debug ]; then
     printf '%s\n' "$symbols" | grep -Fx AddDebugResources
 elif printf '%s\n' "$symbols" | grep -Fx AddDebugResources; then
     echo "Release APK contains debug reward API" >&2
     exit 1
 fi
-echo "PASS: $configuration Android APK structure and signature"
+# Stage 8: receiver and both permissions must be present in the merged manifest.
+printf '%s\n' "$manifest" | grep -F 'android.permission.POST_NOTIFICATIONS'
+printf '%s\n' "$manifest" | grep -F 'android.permission.SCHEDULE_EXACT_ALARM'
+receiver=$(printf '%s\n' "$manifest" | grep -A 3 -F 'android:name(0x01010003)="com.focuspet.notifications.FocusCompletionReceiver"')
+printf '%s\n' "$receiver" | grep -F 'android:exported(0x01010010)=(type 0x12)0x0'
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+for dex in $(printf '%s\n' "$entries" | grep -E '^classes([0-9]+)?\.dex$'); do
+    unzip -p "$apk" "$dex" > "$work/$dex"
+    "$tools/dexdump" "$work/$dex" > "$work/$dex.txt"
+done
+grep -F "Lcom/focuspet/notifications/FocusCompletionReceiver;" "$work/"*.txt | grep -F "Class descriptor"
+grep -F "Lcom/focuspet/notifications/FocusNotificationBridge;" "$work/"*.txt | grep -F "Class descriptor"
+echo "PASS: $configuration Android APK structure, signature and notification receiver"

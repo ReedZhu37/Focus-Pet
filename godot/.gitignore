@@ -5,3 +5,6 @@
 *.user
 *.suo
 .DS_Store
+# Generated local Android build tooling/artifacts
+/FocusPet/android/
+/FocusPet/addons/focuspet-notifications.aar

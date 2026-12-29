@@ -20,6 +20,8 @@ public partial class Main : Control
     private bool _smoke, _ready, _backgrounded;
     private TestClock? _testClock;
     private double _calendarRefreshElapsed;
+    private double _reminderRefreshElapsed;
+    private AndroidReminders? _androidReminders;
     private DateOnly _calendarDay;
     private Guid? _historyDetailId;
     private DateOnly CalendarDay()=>DateOnly.FromDateTime((_testClock?.GetUtcNow()??DateTimeOffset.Now).DateTime);
@@ -57,6 +59,7 @@ public partial class Main : Control
                 _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null,
                 !_smoke && platformClock.IncludesSleep, _smoke ? null : platformClock.BootIdentity);
             _view = _service.Open();
+            if (!_smoke) _androidReminders = AndroidReminders.Create();
             _home = AddTab("Home");
             _collection = AddTab("Collection");
             _shop = AddTab("Shop");
@@ -113,7 +116,7 @@ public partial class Main : Control
         if (what == NotificationApplicationPaused) Run(OnBackground);
         else if (what == NotificationApplicationResumed) Run(OnForeground);
         else if (what == NotificationWMCloseRequest || what == NotificationWMGoBackRequest)
-            Run(() => { _service.CheckpointForExit(); GetTree().Quit(); });
+            Run(() => { _view = _service.CheckpointForExit(); SyncReminders(); GetTree().Quit(); });
     }
 
     private void OnBackground()
@@ -122,15 +125,17 @@ public partial class Main : Control
         var previousId = _view.Running?.Id;
         _view = _service.EnterBackground();
         _backgrounded = true;
+        SyncReminders();
         if (previousId is { } id && _view.Running == null) Ended(_view, id);
     }
 
     private void OnForeground()
     {
-        if (!_backgrounded) return;
+        if (!_backgrounded) { SyncReminders(); return; }
         var previousId = _view.Running?.Id;
         _view = _service.ResumeFromBackground();
         _backgrounded = false;
+        SyncReminders();
         if (previousId is { } id && _view.Running == null) Ended(_view, id);
         else if (_screen == Screen.Active) UpdateClock(_view.RemainingMilliseconds);
         else AdvanceUi(15);
@@ -169,6 +174,43 @@ public partial class Main : Control
     {
         if (!_ready || _smoke || _backgrounded) return;
         AdvanceUi(delta);
+        if (_androidReminders is not null && (_reminderRefreshElapsed += delta) >= 15)
+            SyncReminders();
+    }
+
+    private void SyncReminders()
+    {
+        if (_androidReminders is null || _view is null) return;
+        _reminderRefreshElapsed = 0;
+        // Read the latest countdown rather than the cached view; there is no timer mutation here.
+        var plan = FocusReminderPlan.From(_view, _service.Remaining(_view.Profile.ActiveSession));
+        _androidReminders.Synchronize(plan, _view.Profile.ActiveSession is { Paused: true } paused
+            ? paused.PausedRemainingMilliseconds : null);
+        RefreshReminderControls(_home);
+        RefreshReminderControls(_settings);
+    }
+
+    private void RefreshReminderControls(VBoxContainer? target)
+    {
+        if (target is null || _androidReminders is null) return;
+        if (target.FindChild("ReminderStatus", true, false) is Label status)
+            status.Text = _androidReminders.Status;
+        if (target.FindChild("ExactReminder", true, false) is Button exact)
+            exact.Visible = _androidReminders.WantsExactSettings;
+    }
+
+    private void AddReminderControls(VBoxContainer target)
+    {
+        if (_androidReminders is null)
+        {
+            if (Godot.OS.GetName() == "Android" && !_smoke)
+                Say(target, "Focus reminders unavailable; your timer and rewards still work.", 16, "ReminderStatus");
+            return;
+        }
+        Say(target, _androidReminders.Status, 16, "ReminderStatus");
+        Action(target, "AllowReminders", "Focus notification settings", () => _androidReminders.RequestNotifications());
+        var exact = Action(target, "ExactReminder", "Precise reminder settings", () => _androidReminders.RequestExact());
+        exact.Visible = _androidReminders.WantsExactSettings;
     }
 
     private void AdvanceUi(double delta)
@@ -250,6 +292,7 @@ public partial class Main : Control
 
     private void Render()
     {
+        SyncReminders();
         _calendarDay=CalendarDay();
         var profile = _view.Profile;
         var pet = profile.Pets.Single(x => x.Id == profile.SelectedPetId);
@@ -346,6 +389,7 @@ public partial class Main : Control
             if (_view.Running == null) Ended(_view, running.Id); else Render();
         });
         Action(_home, "End", "End session", () => ConfirmEnd(false));
+        AddReminderControls(_home);
     }
 
     private void ConfirmEnd(bool final)

@@ -386,7 +386,31 @@ try
     var rollbackReboot=new FakeClock(now.AddHours(-12));
     var bounded=new FocusSessionService(new ProfileStore(rollbackPath),rollbackReboot,_=>0,TimeZoneInfo.Utc,true,"android:2");
     Check(bounded.Open().RemainingMilliseconds==300_000,"Reboot with wall rollback cannot exceed original session duration");
-    Console.WriteLine($"Stage 7: {count} checks passed.");
+    var reminderClock=new FakeClock(now);
+    var reminderSvc=Make("reminder-projection",reminderClock);
+    var initialReminder=reminderSvc.Open();
+    Check(FocusReminderPlan.From(initialReminder)==null,"No reminder for idle profile");
+    var startedReminder=reminderSvc.Start(5);
+    var activePlan=FocusReminderPlan.From(startedReminder);
+    Check(activePlan?.SessionId==startedReminder.Running!.Id&&activePlan.RemainingMilliseconds==300_000,"Reminder projects committed running session");
+    reminderClock.Advance(TimeSpan.FromMinutes(1));
+    Check(FocusReminderPlan.From(startedReminder,reminderSvc.Remaining(startedReminder.Profile.ActiveSession))?.RemainingMilliseconds==240_000,
+        "Reminder refresh uses live remaining rather than cached view");
+    Check(FocusReminderPlan.From(reminderSvc.Pause())==null,"Pause cancels reminder");
+    var resumedReminder=reminderSvc.Resume();
+    Check(FocusReminderPlan.From(resumedReminder)?.SessionId==activePlan!.SessionId&&
+        FocusReminderPlan.From(resumedReminder)?.RemainingMilliseconds==240_000,"Resume uses same session with fresh remaining");
+    Check(FocusReminderPlan.From(resumedReminder,0)==null&&FocusReminderPlan.From(resumedReminder,300_001)==null,"Expired or invalid duration cannot schedule");
+    var earlyReminder=reminderSvc.End();
+    Check(FocusReminderPlan.From(earlyReminder)==null&&earlyReminder.Profile.Wallet.Experience==0,"Early end cancels without granting rewards");
+    var completionReminder=reminderSvc.Start(5);
+    reminderClock.Advance(TimeSpan.FromMinutes(5));
+    var completedReminder=reminderSvc.Tick();
+    Check(completedReminder.Pending?.Id==completionReminder.Running!.Id&&FocusReminderPlan.From(completedReminder)==null&&
+        completedReminder.Profile.Wallet.Experience==0,"Completion cancels reminder but leaves claim pending");
+    var claimedReminder=reminderSvc.Claim(completedReminder.Pending!.Id);
+    Check(FocusReminderPlan.From(claimedReminder)==null&&claimedReminder.Profile.Wallet.Experience==5,"Claim is independent of notification delivery or permission");
+    Console.WriteLine($"Stage 8: {count} checks passed.");
 }
 finally
 {
