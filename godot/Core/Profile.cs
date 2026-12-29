@@ -19,7 +19,7 @@ public record Pet(Guid Id, string TemplateId, string Name, string Species, strin
 public record Session(Guid Id, DateTimeOffset StartedAt, DateTimeOffset? EndedAt, int PlannedMinutes,
     int ActualMinutes, string Label, SessionStatus Status, bool EndedEarly, Reward Reward, PetVisual? Visual);
 public record ActiveSession(Guid SessionId, long DurationMilliseconds, DateTimeOffset? DeadlineUtc,
-    long PausedRemainingMilliseconds, bool Paused);
+    long PausedRemainingMilliseconds, bool Paused, string? BootIdentity = null, long? BootDeadlineMilliseconds = null);
 public record HatchDraft(Guid Id, string Name, string LookKey, HatchStep Step, DateTimeOffset CreatedAt);
 public record PurchaseReceipt(string RequestId, string ProductId, int Quantity, int UnitPrice, DateTimeOffset PurchasedAt);
 public record Profile
@@ -80,7 +80,10 @@ public record Profile
             ActiveSession.DurationMilliseconds != running[0].PlannedMinutes * 60_000L ||
             ActiveSession.PausedRemainingMilliseconds < 0 ||
             ActiveSession.PausedRemainingMilliseconds > ActiveSession.DurationMilliseconds ||
-            ActiveSession.Paused == ActiveSession.DeadlineUtc.HasValue)
+            ActiveSession.Paused == ActiveSession.DeadlineUtc.HasValue ||
+            (ActiveSession.BootIdentity is null) != (ActiveSession.BootDeadlineMilliseconds is null) ||
+            ActiveSession.BootIdentity is not null && (string.IsNullOrWhiteSpace(ActiveSession.BootIdentity) ||
+                ActiveSession.Paused || ActiveSession.BootDeadlineMilliseconds < 0))
             throw new InvalidDataException("Active session does not match history.");
         if (ExpressionStock.Values.Any(v => v < 0) ||
             PurchaseReceipts.Any(p => p is null || string.IsNullOrWhiteSpace(p.RequestId) || p.Quantity < 1 || p.UnitPrice < 0) ||

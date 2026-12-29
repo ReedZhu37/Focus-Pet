@@ -19,23 +19,34 @@ public sealed class FocusSessionService
     private readonly Func<int, int> _random;
     private readonly TimeZoneInfo _zone;
     private readonly bool _monotonicIncludesSleep;
+    private readonly string? _bootIdentity;
     private ActiveSession? _anchor;
     private long _anchorRemaining, _anchorTimestamp;
     private bool _backgrounded;
     public FocusSessionService(ProfileStore store, TimeProvider? clock = null, Func<int, int>? random = null,
-        TimeZoneInfo? zone = null, bool monotonicIncludesSleep = false)
+        TimeZoneInfo? zone = null, bool monotonicIncludesSleep = false, string? bootIdentity = null)
     {
         _store = store;
         _clock = clock ?? TimeProvider.System;
         _random = random ?? Random.Shared.Next;
         _zone = zone ?? TimeZoneInfo.Local;
         _monotonicIncludesSleep = monotonicIncludesSleep;
+        _bootIdentity = monotonicIncludesSleep && !string.IsNullOrWhiteSpace(bootIdentity) ? bootIdentity : null;
     }
 
     public FocusView Open()
     {
         _store.LoadOrCreate(_clock.GetUtcNow());
-        return Tick();
+        return Change(p =>
+        {
+            var finalized = FinalizeIfExpired(p);
+            // A legacy profile or a different boot uses the bounded UTC deadline once,
+            // then gains a new monotonic deadline for future same-boot process restarts.
+            if (_bootIdentity is not null && finalized.ActiveSession is { Paused: false } active &&
+                active.BootIdentity != _bootIdentity)
+                return finalized with { ActiveSession = WithDeadline(active, Remaining(active)) };
+            return finalized;
+        });
     }
 
     public FocusSummary Summarize(Profile profile) => FocusCalendar.Summarize(profile, _clock.GetUtcNow(), _zone);
@@ -65,7 +76,7 @@ public sealed class FocusSessionService
             return p with
             {
                 Sessions = [..p.Sessions, session],
-                ActiveSession = new ActiveSession(session.Id, minutes * 60_000L, now.AddMinutes(minutes), 0, false)
+                ActiveSession = WithDeadline(new ActiveSession(session.Id, minutes * 60_000L, now.AddMinutes(minutes), 0, false), minutes * 60_000L)
             };
         });
     }
@@ -82,8 +93,7 @@ public sealed class FocusSessionService
             if (p.ActiveSession is not { Paused: false } active) return p;
             long remaining = Remaining(active);
             if (remaining == 0) return Finish(p, active, 0, early: false);
-            return p with { ActiveSession = active with
-                { DeadlineUtc = _clock.GetUtcNow().AddMilliseconds(remaining) } };
+            return p with { ActiveSession = WithDeadline(active, remaining) };
         });
     }
 
@@ -124,15 +134,14 @@ public sealed class FocusSessionService
         var remaining = Remaining(active);
         if (remaining == 0) return Finish(p, active, 0, early: false);
         return p with { ActiveSession = active with
-            { Paused = true, DeadlineUtc = null, PausedRemainingMilliseconds = remaining } };
+            { Paused = true, DeadlineUtc = null, PausedRemainingMilliseconds = remaining, BootIdentity = null, BootDeadlineMilliseconds = null } };
     });
 
     public FocusView Resume() => Change(p =>
     {
         if (p.ActiveSession is not { Paused: true } active) return p;
-        return p with { ActiveSession = active with
-            { Paused = false, DeadlineUtc = _clock.GetUtcNow().AddMilliseconds(active.PausedRemainingMilliseconds),
-                PausedRemainingMilliseconds = 0 } };
+        return p with { ActiveSession = WithDeadline(active with { Paused = false, PausedRemainingMilliseconds = 0 },
+            active.PausedRemainingMilliseconds) };
     });
 
     public FocusView End() => Change(p =>
@@ -168,6 +177,9 @@ public sealed class FocusSessionService
     {
         if (active is null) { _anchor = null; return 0; }
         if (active.Paused) { _anchor = null; return active.PausedRemainingMilliseconds; }
+        if (_bootIdentity is not null && active.BootIdentity == _bootIdentity &&
+            active.BootDeadlineMilliseconds is long deadline)
+            return Math.Clamp(deadline - BootMilliseconds(), 0L, active.DurationMilliseconds);
         if (_anchor != active)
         {
             _anchor = active;
@@ -178,6 +190,17 @@ public sealed class FocusSessionService
         return Math.Clamp(_anchorRemaining - (long)_clock.GetElapsedTime(_anchorTimestamp).TotalMilliseconds,
             0, active.DurationMilliseconds);
     }
+
+    private long BootMilliseconds() => (long)_clock.GetElapsedTime(0, _clock.GetTimestamp()).TotalMilliseconds;
+
+    private ActiveSession WithDeadline(ActiveSession active, long remaining) => active with
+    {
+        DeadlineUtc = _clock.GetUtcNow().AddMilliseconds(remaining),
+        BootIdentity = _bootIdentity,
+        BootDeadlineMilliseconds = _bootIdentity is null ? null :
+            active.BootIdentity == _bootIdentity && active.BootDeadlineMilliseconds is long existing
+                ? existing : checked(BootMilliseconds() + remaining)
+    };
 
     private FocusView Change(Func<Profile, Profile> transition)
     {

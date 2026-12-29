@@ -333,7 +333,60 @@ try
         "Suspend-inclusive monotonic clock ignores wall correction on resume");
     desktopClock.Advance(TimeSpan.FromMinutes(3));
     Check(desktopService.Tick().Pending?.Reward.Xp==5,"Suspend-inclusive clock completes even without resume event");
-    Console.WriteLine($"Stage 6: {count} checks passed.");
+    // Simulated device boot identity and separate service instances. No Android device is implied.
+    var bootPath=Path.Combine(dir,"android-boot.json");
+    var bootClock=new FakeClock(now);
+    bootClock.Advance(TimeSpan.FromHours(6));
+    FocusSessionService Boot(FakeClock clock,string? identity)=>new(new ProfileStore(bootPath),clock,_=>0,
+        TimeZoneInfo.Utc,monotonicIncludesSleep:true,bootIdentity:identity);
+    var boot1=Boot(bootClock,"android:1");
+    boot1.Open();
+    var bootStarted=boot1.Start(5);
+    Check(bootStarted.Profile.ActiveSession!.BootDeadlineMilliseconds==21_900_000,"Android start persists boot deadline");
+    bootClock.Advance(TimeSpan.FromMinutes(2)); bootClock.MoveWall(TimeSpan.FromHours(9));
+    var sameBoot=Boot(bootClock,"android:1");
+    Check(sameBoot.Open().RemainingMilliseconds==180_000,"Same boot process restart ignores wall clock jump");
+    var checkpointed=sameBoot.CheckpointForExit();
+    Check(checkpointed.Profile.ActiveSession!.BootDeadlineMilliseconds==bootStarted.Profile.ActiveSession!.BootDeadlineMilliseconds,
+        "Checkpoint cannot extend same-boot monotonic deadline");
+    var afterRebootClock=new FakeClock(bootClock.GetUtcNow().AddMinutes(1));
+    var reboot=Boot(afterRebootClock,"android:2");
+    var afterReboot=reboot.Open();
+    Check(afterReboot.RemainingMilliseconds==120_000&&afterReboot.Profile.ActiveSession!.BootIdentity=="android:2"&&
+        afterReboot.Profile.ActiveSession.BootDeadlineMilliseconds==120_000,"Reboot uses UTC once and reanchors to new boot");
+    afterRebootClock.Advance(TimeSpan.FromMinutes(1));afterRebootClock.MoveWall(TimeSpan.FromHours(-5));
+    Check(Boot(afterRebootClock,"android:2").Open().RemainingMilliseconds==60_000,"New boot restart uses newly anchored monotonic deadline");
+    var pauseBoot=Boot(afterRebootClock,"android:2"); pauseBoot.Open();
+    var pausedBoot=pauseBoot.Pause();
+    Check(pausedBoot.Profile.ActiveSession!.BootIdentity==null&&pausedBoot.Profile.ActiveSession.BootDeadlineMilliseconds==null,"User pause clears boot deadline");
+    var pausedRebootClock=new FakeClock(afterRebootClock.GetUtcNow().AddHours(3));
+    var pausedReboot=Boot(pausedRebootClock,"android:3");
+    Check(pausedReboot.Open().RemainingMilliseconds==60_000,"Paused session survives reboot");
+    pausedReboot.Resume(); pausedRebootClock.Advance(TimeSpan.FromMinutes(1));
+    var done=Boot(pausedRebootClock,"android:3").Open();
+    Check(done.Pending?.Reward.Xp==5&&done.Profile.Wallet.Experience==0,"Process restart at deadline completes without granting reward");
+    var claimBoot=Boot(pausedRebootClock,"android:3");
+    claimBoot.Claim(done.Pending!.Id);
+    var duplicateBoot=Boot(pausedRebootClock,"android:3");
+    Check(duplicateBoot.Claim(done.Pending.Id).Profile.Wallet.Experience==5,"Duplicate claim after reboot/restart grants exactly once");
+    var noBootClock=new FakeClock(now);
+    var old=Boot(noBootClock,null); old.Open(); old.Start(5);
+    noBootClock.Advance(TimeSpan.FromMinutes(1));
+    Check(Boot(noBootClock,null).Open().RemainingMilliseconds==240_000,"Unavailable boot identity preserves UTC recovery");
+    var upgrade=Boot(noBootClock,"android:4").Open();
+    Check(upgrade.RemainingMilliseconds==240_000&&upgrade.Profile.ActiveSession!.BootIdentity=="android:4","Legacy UTC profile gains boot deadline without changing remaining time");
+    var expiredReboot=new FakeClock(noBootClock.GetUtcNow().AddMinutes(5));
+    var expiredAfterReboot=Boot(expiredReboot,"android:5").Open();
+    Check(expiredAfterReboot.Pending?.ActualMinutes==5&&expiredAfterReboot.Profile.ActiveSession==null,
+        "Reboot after deadline completes through UTC, without old boot ticks");
+    var rollbackPath=Path.Combine(dir,"android-rollback.json");
+    var rollbackClock=new FakeClock(now);
+    var rollbackSource=new FocusSessionService(new ProfileStore(rollbackPath),rollbackClock,_=>0,TimeZoneInfo.Utc,true,"android:1");
+    rollbackSource.Open();rollbackSource.Start(5);rollbackClock.Advance(TimeSpan.FromMinutes(1));
+    var rollbackReboot=new FakeClock(now.AddHours(-12));
+    var bounded=new FocusSessionService(new ProfileStore(rollbackPath),rollbackReboot,_=>0,TimeZoneInfo.Utc,true,"android:2");
+    Check(bounded.Open().RemainingMilliseconds==300_000,"Reboot with wall rollback cannot exceed original session duration");
+    Console.WriteLine($"Stage 7: {count} checks passed.");
 }
 finally
 {

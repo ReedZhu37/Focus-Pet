@@ -1,22 +1,25 @@
 using System;
 using System.Runtime.InteropServices;
+using Godot;
 
 namespace FocusPet.Presentation;
 
 /// <summary>
-/// Desktop OS uptime clock including sleep, no additional native binaries or dependencies.
-/// Loss of a live process still falls back to Core's persisted UTC deadline.
-/// Godot mobile platforms use the fallback lifecycle reconciliation until explicitly supported.
+/// Platform uptime clock including sleep, no additional native binaries or dependencies.
+/// Android additionally attempts to identify the boot for process-restart recovery.
+/// UTC remains the bounded fallback after reboot or when the boot identity is unavailable.
 /// </summary>
 internal static class DesktopClock
 {
-    internal record Choice(TimeProvider Provider, bool IncludesSleep, string Source);
+    internal record Choice(TimeProvider Provider, bool IncludesSleep, string Source, string? BootIdentity = null);
 
     internal static Choice Create()
     {
         try
         {
-            if (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() && Environment.Is64BitProcess)
+            if (Godot.OS.GetName() == "Android")
+                return Android();
+            if (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() && System.Environment.Is64BitProcess)
                 return Select(LinuxMilliseconds, "Linux CLOCK_BOOTTIME");
             if (OperatingSystem.IsWindows())
                 return Select(() => checked((long)GetTickCount64()), "Windows GetTickCount64");
@@ -33,6 +36,39 @@ internal static class DesktopClock
         catch (EntryPointNotFoundException) { }
         catch (InvalidOperationException) { }
         return Fallback();
+    }
+
+    private static Choice Android()
+    {
+        // Godot 4.8's built-in JNI wrapper; no custom Java plug-in is required for the clock.
+        var clock = JavaClassWrapper.Wrap("android.os.SystemClock");
+        if (clock is null) return Fallback();
+        long ReadClock()
+        {
+            var result = clock.Call("elapsedRealtime");
+            if (JavaClassWrapper.GetException() is not null || result.VariantType != Variant.Type.Int)
+                throw new InvalidOperationException("Android elapsedRealtime unavailable.");
+            return result.AsInt64();
+        }
+        var choice = Select(ReadClock, "Android SystemClock.elapsedRealtime");
+        try
+        {
+            // BOOT_COUNT is public on Android API 24+. A missing/denied result
+            // must not prevent the timer from functioning.
+            var runtime = Engine.GetSingleton("AndroidRuntime");
+            var context = runtime?.Call("getApplicationContext").AsGodotObject();
+            var resolver = context?.Call("getContentResolver").AsGodotObject();
+            var global = JavaClassWrapper.Wrap("android.provider.Settings$Global");
+            if (resolver is null || global is null) return choice;
+            var result = global.Call("getInt", resolver, "boot_count", -1);
+            if (JavaClassWrapper.GetException() is null && result.VariantType == Variant.Type.Int && result.AsInt32() >= 0)
+                return choice with { BootIdentity = $"android:{result.AsInt32()}" };
+        }
+        catch (Exception e)
+        {
+            GD.PushWarning($"Android boot identity unavailable: {e.GetType().Name}");
+        }
+        return choice;
     }
 
     private static Choice Select(Func<long> getMilliseconds, string source)

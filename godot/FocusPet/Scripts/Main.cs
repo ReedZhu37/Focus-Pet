@@ -55,7 +55,7 @@ public partial class Main : Control
             GD.Print($"Focus clock: {platformClock.Source}");
             _service = new FocusSessionService(store, (TimeProvider?)_testClock ?? platformClock.Provider,
                 _smoke ? _ => 0 : null, _smoke ? TimeZoneInfo.Utc : null,
-                !_smoke && platformClock.IncludesSleep);
+                !_smoke && platformClock.IncludesSleep, _smoke ? null : platformClock.BootIdentity);
             _view = _service.Open();
             _home = AddTab("Home");
             _collection = AddTab("Collection");
